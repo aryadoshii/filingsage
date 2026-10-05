@@ -55,7 +55,16 @@ def engine():
                           sector="Electronic Computers", fiscal_year_end="0927",
                           exchange="Nasdaq"))
             s.add(Company(cik=1, ticker="NEWCO", name="New Co"))  # tracked, no facts yet
+            # One quarter with a 94% net margin, like Alphabet's Q2 2026 (a huge
+            # gain on equity securities): real, but worth a data note.
+            s.add(Company(cik=2, ticker="GAIN", name="Gain Corp"))
             s.flush()
+            for metric, value in (("revenue", 100.0), ("net_income", 94.0)):
+                s.add(FinancialFact(
+                    cik=2, metric=metric, period="quarter", start=date(2026, 4, 1),
+                    end=date(2026, 6, 30), value=value, unit="USD", derived=False,
+                    concept="test", accession_no=None, filed=None,
+                ))
             for start, end, rev, ni, derived in QUARTERS:
                 s.add(_fact("revenue", "quarter", start, end, rev, derived))
                 s.add(_fact("net_income", "quarter", start, end, ni, derived))
@@ -143,3 +152,22 @@ def test_overview_lists_every_company_with_headline_numbers():
     assert rows["AAPL"]["revenue_growth_yoy"] == pytest.approx(0.36)
     assert rows["AAPL"]["sector"] == "Electronic Computers"
     assert rows["NEWCO"]["revenue_ttm"] is None
+
+
+def test_data_notes_reach_the_company_page_the_financials_view_and_the_overview():
+    [note] = client.get("/companies/GAIN").json()["data_notes"]
+    assert (note["severity"], note["metric"], note["period_end"]) == (
+        "warning", "net_margin", "2026-06-30")
+    assert "94.0%" in note["message"]
+
+    assert client.get("/companies/GAIN/financials").json()["data_notes"] == [note]
+
+    rows = {r["ticker"]: r for r in client.get("/overview").json()}
+    assert rows["GAIN"]["warnings"] == 1
+
+
+def test_clean_financials_have_no_data_notes():
+    assert client.get("/companies/AAPL").json()["data_notes"] == []
+    rows = {r["ticker"]: r for r in client.get("/overview").json()}
+    assert rows["AAPL"]["warnings"] == 0
+    assert rows["NEWCO"]["warnings"] == 0

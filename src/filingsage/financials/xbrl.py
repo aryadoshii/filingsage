@@ -22,6 +22,11 @@ raw XBRL awkward is handled here, in one place:
    derived value is flagged (Fact.derived) so the UI can say so. Per-share
    figures are never derived — EPS isn't additive, since the share count
    changes between quarters.
+
+4. **Year-to-date figures are kept too** (period "ytd": the reported 6- and
+   9-month totals). Nothing displays them; they're stored so a derived
+   quarter can be traced back to its inputs (`cli audit-financials`) and so
+   financials/quality.py can check that reported quarters add up to them.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ QUARTER_DAYS = range(80, 101)
 YEAR_DAYS = range(350, 381)
 
 Kind = Literal["flow", "instant", "per_share"]
+Period = Literal["quarter", "ytd", "annual", "instant"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +94,7 @@ METRICS: dict[str, MetricSpec] = {
 @dataclass(frozen=True, slots=True)
 class Fact:
     metric: str
-    period: Literal["quarter", "annual", "instant"]
+    period: Period
     start: date | None
     end: date
     value: float
@@ -187,6 +193,16 @@ def _duration_facts(metric: str, spec: MetricSpec, periods: dict) -> list[Fact]:
     out += [_fact(metric, spec, "quarter", r) for r in quarters.values()]
     if spec.kind == "per_share":
         return out  # never derive: EPS isn't additive across quarters
+
+    # Reported multi-quarter totals (6 and 9 months). One per end date: if
+    # two spans end on the same day, the longer one is the year-to-date.
+    ytds: dict[date, _Raw] = {}
+    for r in durations:
+        if QUARTER_DAYS.stop <= _days(r.start, r.end) < YEAR_DAYS.start:
+            current = ytds.get(r.end)
+            if current is None or r.start < current.start:
+                ytds[r.end] = r
+    out += [_fact(metric, spec, "ytd", r) for r in ytds.values()]
 
     # Derive missing quarters by walking each fiscal year quarter by quarter,
     # keeping a running year-to-date total. Each step uses a directly

@@ -236,3 +236,15 @@ def test_growth_compares_with_the_same_quarter_a_year_earlier():
     assert cols[-1].values["revenue_growth"] == (136 - 100) / 100
     stats = {s.key: s for s in key_stats(facts)}
     assert stats["revenue_growth_yoy"].value == (136 - 100) / 100
+
+
+def test_reported_year_to_date_totals_are_kept_as_ytd_facts():
+    """Kept so a derived quarter can be traced to its inputs and so quality.py
+    can check reported quarters against them; 3- and 12-month figures are
+    quarters and years, not YTD."""
+    facts = extract_facts(companyfacts(
+        RevenueFromContractWithCustomerExcludingAssessedTax=REVENUE))
+
+    ytd = by_key(facts, "revenue", "ytd")
+    assert {end: f.value for end, f in ytd.items()} == {date(2025, 3, 29): 214, date(2025, 6, 28): 334}
+    assert all(f.start == date(2024, 9, 29) and not f.derived for f in ytd.values())
