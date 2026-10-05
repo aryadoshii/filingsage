@@ -48,7 +48,7 @@ src/filingsage/
   connectors/   SourceConnector ABC + EdgarConnector, shared (Redis) SEC rate limiter
   parsing/      bronze HTML -> sectioned silver Parquet (+ DQ checks)
   gold/         chunking, embedding, Qdrant store, retrieval, rerank, cited Q&A, question scoping
-  financials/   XBRL companyfacts -> clean quarterly/annual series, statements, key stats
+  financials/   XBRL companyfacts -> clean series; statements, key stats, data-quality notes, audit text, overview snapshot
   db/           SQLAlchemy models, session, transactional event emitter
 ui/             Streamlit dashboard (own image; HTTP client of the API only)
 migrations/     Alembic
@@ -70,6 +70,8 @@ docker compose exec api python -m filingsage.cli ask "..." --ticker AAPL   # CLI
 curl localhost:8000/healthz              # liveness
 curl localhost:8000/readyz               # readiness: Postgres / Redis / Qdrant
 docker compose exec api python -m filingsage.cli reconcile   # re-queue stuck filings now
+docker compose exec api python -m filingsage.cli audit-financials GOOGL   # figures + XBRL source + data notes
+python scripts/record_xbrl_fixture.py AAPL   # re-record a golden fixture (then re-verify asserted values)
 pip install -e ".[dev]" && pytest        # tests (integration ones need Docker running)
 ruff check src tests ui                  # lint
 ```
@@ -90,6 +92,7 @@ Phase 0 — local stack
 Product track — make it a finance research site people use (agreed build order, takes priority):
 - [x] P1 — company research pages: XBRL financials (quarterly/annual, Q4 + cash-flow quarters derived and flagged), key stats, charts, statement + CSV, 8-K events timeline; companies overview home; question scoping; finance-research redesign; `make up` (decisions #33, #34)
 - [x] H1 hardening — internal ports on 127.0.0.1 only; one SEC rate limit shared by every process (Redis sliding window); bounded retries + `*.failed` events; reconciler for stuck filings every 30 min; `ingest.completed` heartbeat, `/readyz`, needs-attention list; model warm-up at API start (decisions #35–#37)
+- [x] H2 financial data quality — `audit-financials`; GOOGL/JPM/TSLA outliers verified real against the filings; AMZN trailing-twelve-month columns no longer stored as fiscal years; automatic data notes; golden tests on real AAPL/JPM/GOOGL filings; precomputed `/overview` snapshots (decisions #38, #39)
 - [ ] P2 — AI brief per filing (cited key points, numbers, anything unusual) + risk summary + event headlines; PDF report download (spec "briefs")
 - [ ] P3 — accounts + personal watchlist home page (= L7 + L8 below)
 - [ ] P4 — email alerts with the brief when a watched company files, to Mailpit locally (= L11)
