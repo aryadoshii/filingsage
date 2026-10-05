@@ -171,3 +171,19 @@ def test_clean_financials_have_no_data_notes():
     rows = {r["ticker"]: r for r in client.get("/overview").json()}
     assert rows["AAPL"]["warnings"] == 0
     assert rows["NEWCO"]["warnings"] == 0
+
+
+def test_audit_financials_cli_prints_figures_and_notes(capsys):
+    from filingsage import cli
+
+    cli.main(["audit-financials", "gain"])
+    out = capsys.readouterr().out
+    assert out.startswith("GAIN — Gain Corp (CIK 2) · quarterly")
+    assert "2026-04-01..2026-06-30" in out and "Data notes (1)" in out
+
+
+def test_audit_financials_cli_rejects_an_untracked_ticker():
+    from filingsage import cli
+
+    with pytest.raises(SystemExit, match="isn't tracked"):
+        cli.main(["audit-financials", "ZZZZ"])

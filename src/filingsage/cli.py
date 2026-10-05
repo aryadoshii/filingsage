@@ -8,6 +8,9 @@ from datetime import date
 from filingsage.config import get_settings
 from filingsage.connectors import EdgarClient, EdgarConnector, FilingRef
 from filingsage.connectors.rate_limit import shared_edgar_limiter
+from filingsage.db import queries
+from filingsage.db.session import session_scope
+from filingsage.financials.audit import audit_report
 from filingsage.gold.qa import answer_question, resolve_citations
 from filingsage.gold.retrieval import search
 from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
@@ -159,6 +162,19 @@ def cmd_refresh_company(args: argparse.Namespace) -> None:
         )
 
 
+def cmd_audit_financials(args: argparse.Namespace) -> None:
+    """Print every stored figure with its source, then the data notes — reads
+    the database only, no EDGAR requests."""
+    with session_scope() as session:
+        detail = queries.company_detail(session, args.ticker)
+        if detail is None:
+            raise SystemExit(f"{args.ticker.upper()} isn't tracked. Track it first: "
+                             f"python -m filingsage.cli ingest {args.ticker.upper()}")
+        facts = queries.company_facts(session, detail.cik)
+        print(audit_report(ticker=detail.ticker, name=detail.name, cik=detail.cik, facts=facts,
+                           period=args.period, limit=args.limit))
+
+
 def cmd_ask(args: argparse.Namespace) -> None:
     result = answer_question(
         args.query, ticker=args.ticker, form_type=args.form_type, since=args.since
@@ -275,6 +291,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     p_refresh.add_argument("tickers", nargs="+", help="Ticker symbols, e.g. AAPL MSFT")
     p_refresh.set_defaults(func=cmd_refresh_company)
+
+    p_audit = sub.add_parser(
+        "audit-financials",
+        help="Every stored financial figure with its XBRL concept, derived flag and source "
+             "filing, then data-quality notes",
+    )
+    p_audit.add_argument("ticker", help="Ticker symbol, e.g. GOOGL")
+    p_audit.add_argument("--period", choices=("quarter", "annual"), default="quarter")
+    p_audit.add_argument("--limit", type=int, default=8, help="Latest periods per metric (default 8)")
+    p_audit.set_defaults(func=cmd_audit_financials)
 
     p_ask = sub.add_parser(
         "ask", help="Cited Q&A over embedded filing chunks (spec §6 step 4, straight RAG)"
