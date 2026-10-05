@@ -287,3 +287,32 @@ def test_needs_attention_calls_its_endpoint():
 
     assert _client(handler).needs_attention(limit=10) == []
     assert seen == [("/filings/needs-attention", {"limit": "10"})]
+
+
+# --- data notes ---------------------------------------------------------------
+
+NOTE_W_OLD = {"severity": "warning", "metric": "net_margin", "period_end": "2025-06-30", "message": "a"}
+NOTE_W_NEW = {"severity": "warning", "metric": "net_margin", "period_end": "2026-06-30", "message": "b"}
+NOTE_INFO = {"severity": "info", "metric": "revenue", "period_end": "2026-09-30", "message": "c"}
+
+
+def test_data_notes_list_warnings_first_then_newest_first():
+    assert fmt.sorted_notes([NOTE_INFO, NOTE_W_OLD, NOTE_W_NEW]) == [NOTE_W_NEW, NOTE_W_OLD, NOTE_INFO]
+
+
+def test_each_note_names_its_line_and_period_in_words():
+    assert fmt.note_title(NOTE_W_NEW) == "Net margin · period ending 30 Jun 2026"
+    assert fmt.note_title({"metric": "operating_income", "period_end": None}) == "Operating income"
+
+
+def test_the_expander_label_counts_warnings_and_notes():
+    assert fmt.data_notes_label([NOTE_W_NEW]) == "Data notes · 1 warning"
+    assert fmt.data_notes_label([NOTE_W_NEW, NOTE_W_OLD, NOTE_INFO]) == "Data notes · 2 warnings, 1 note"
+    assert fmt.data_notes_label([NOTE_INFO]) == "Data notes · 1 note"
+
+
+def test_note_html_is_escaped_and_keeps_dollar_amounts_literal():
+    html_out = fmt.data_note_html({**NOTE_W_NEW, "message": "Net income $112.2B on <b>$119.8B</b>"})
+    assert "$112.2B" in html_out and "&lt;b&gt;" in html_out and "<b>" not in html_out
+    assert 'class="fs-datanote warn"' in html_out and ">Warning<" in html_out
+    assert ">Note<" in fmt.data_note_html(NOTE_INFO)

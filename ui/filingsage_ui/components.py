@@ -123,6 +123,17 @@ table.fs-statement { border-collapse: collapse; width: 100%; font-size: 0.9rem; 
 .fs-flag { display: inline-block; font-size: 0.72rem; font-weight: 600; color: #8A2A21;
   background: #F8E3E0; border-radius: 4px; padding: 0.05rem 0.45rem; margin-left: 0.45rem; }
 
+/* Data notes (financials/quality.py): amber, distinct from the red event flag. */
+.fs-note { display: inline-block; font-size: 0.72rem; font-weight: 600; color: #7A4B00;
+  background: #FCEFD6; border-radius: 4px; padding: 0.05rem 0.45rem; margin-left: 0.45rem; }
+.fs-datanote { padding: 0.55rem 0; border-bottom: 1px solid #EEF1F4; }
+.fs-datanote:last-child { border-bottom: none; }
+.fs-datanote .tag { display: inline-block; font-size: 0.72rem; font-weight: 600;
+  border-radius: 4px; padding: 0.05rem 0.45rem; margin-right: 0.3rem; }
+.fs-datanote.warn .tag { color: #7A4B00; background: #FCEFD6; }
+.fs-datanote.info .tag { color: #4A5560; background: #EEF1F4; }
+.fs-datanote .msg { color: var(--fs-ink); margin-top: 0.25rem; font-size: 0.92rem; }
+
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }

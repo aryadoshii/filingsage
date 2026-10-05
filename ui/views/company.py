@@ -183,6 +183,18 @@ with financials_tab:
     else:
         st.caption("No financials loaded for this company yet.")
 
+    notes = fmt.sorted_notes(statement.get("data_notes", []))
+    if notes:
+        with st.expander(
+            fmt.data_notes_label(notes), icon=":material/fact_check:",
+            expanded=any(n["severity"] == "warning" for n in notes),
+        ):
+            st.caption(
+                "Automatic checks on these figures. A note doesn't change any number: it "
+                "points to a figure worth checking against the filing, and says why."
+            )
+            st.html("".join(fmt.data_note_html(n) for n in notes))
+
 with events_tab:
     st.caption(
         "Every 8-K (a report of a significant event) the company has filed, described by the "

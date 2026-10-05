@@ -63,9 +63,13 @@ for start in range(0, len(rows), PER_ROW):
     for col, r in zip(cols, rows[start : start + PER_ROW], strict=False):
         with col.container(border=True):
             new = '<span class="fs-new">New filing</span>' if fmt.is_recent(r["latest_filed_at"]) else ""
+            note = (
+                '<span class="fs-note" title="See Data notes on the Financials tab">Data note</span>'
+                if r.get("warnings") else ""
+            )
             st.html(
                 f'<div class="fs-card-head"><span class="t">{html.escape(r["ticker"])}</span>'
-                f'<span class="n">{html.escape(r["name"])}</span></div>'
+                f'<span class="n">{html.escape(r["name"])}</span>{note}</div>'
                 f'<div class="fs-card-sector">{html.escape(r["sector"] or "Sector not yet loaded")}</div>'
                 f'<div class="fs-figure">{fmt.money(r["revenue_ttm"])}</div>'
                 f'<div class="fs-figure-label">Revenue, last 12 months</div>'

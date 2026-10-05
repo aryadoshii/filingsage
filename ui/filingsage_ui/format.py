@@ -223,6 +223,56 @@ def event_detail(event: dict) -> str:
     return ""
 
 
+# --- data notes (financials/quality.py, via the API) ---------------------------
+
+# The financial line a data note is about, as the statement table names it.
+NOTE_LINES: dict[str, str] = {
+    "revenue": "Revenue",
+    "gross_profit": "Gross profit",
+    "operating_income": "Operating income",
+    "net_income": "Net income",
+    "gross_margin": "Gross margin",
+    "operating_margin": "Operating margin",
+    "net_margin": "Net margin",
+}
+
+
+def sorted_notes(notes: list[dict]) -> list[dict]:
+    """Warnings before info notes; newest period first within each (two
+    stable sorts: by date, then by severity)."""
+    newest_first = sorted(notes, key=lambda n: n.get("period_end") or "", reverse=True)
+    return sorted(newest_first, key=lambda n: n.get("severity") != "warning")
+
+
+def note_title(note: dict) -> str:
+    """'Net margin · period ending 30 Jun 2026' — which line, which period."""
+    metric = note.get("metric", "")
+    line = NOTE_LINES.get(metric, metric.replace("_", " ").capitalize())
+    end = note.get("period_end")
+    return f"{line} · period ending {format_date(end)}" if end else line
+
+
+def data_notes_label(notes: list[dict]) -> str:
+    warnings = sum(n.get("severity") == "warning" for n in notes)
+    infos = len(notes) - warnings
+    parts = [f"{warnings} warning{'s' if warnings != 1 else ''}"] if warnings else []
+    if infos:
+        parts.append(f"{infos} note{'s' if infos != 1 else ''}")
+    return "Data notes · " + ", ".join(parts) if parts else "Data notes"
+
+
+def data_note_html(note: dict) -> str:
+    """One note as escaped HTML. Not markdown: messages contain dollar
+    amounts, and Streamlit's markdown renders a pair of $ signs as math."""
+    warning = note.get("severity") == "warning"
+    tag = "Warning" if warning else "Note"
+    return (
+        f'<div class="fs-datanote {"warn" if warning else "info"}">'
+        f'<span class="tag">{tag}</span> <strong>{html.escape(note_title(note))}</strong>'
+        f'<div class="msg">{html.escape(note.get("message", ""))}</div></div>'
+    )
+
+
 # /readyz keys -> display names, in the order the dashboard shows them.
 DEPENDENCY_LABELS: dict[str, str] = {"postgres": "Postgres", "redis": "Redis", "qdrant": "Qdrant"}
 
