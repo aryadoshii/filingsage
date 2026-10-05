@@ -248,3 +248,31 @@ def test_reported_year_to_date_totals_are_kept_as_ytd_facts():
     ytd = by_key(facts, "revenue", "ytd")
     assert {end: f.value for end, f in ytd.items()} == {date(2025, 3, 29): 214, date(2025, 6, 28): 334}
     assert all(f.start == date(2024, 9, 29) and not f.derived for f in ytd.values())
+
+
+def test_a_trailing_twelve_months_column_in_a_10q_is_not_a_fiscal_year():
+    """Regression (decision #38). Amazon's Q2 2026 10-Q (accession
+    0001018724-26-000026) has a "Twelve Months Ended June 30" column in its
+    cash-flow statement: operating cash flow of $161,403M for July 2025 -
+    June 2026. Being 12 months long, it was stored as an "annual" figure —
+    164 such rows for AMZN — although Amazon's fiscal year ends 31 December.
+    A period is a fiscal year only if an annual report covered it."""
+    ocf = ("USD", [
+        fact("2025-01-01", "2025-12-31", 139_514, "2026-02-06", form="10-K"),
+        fact("2025-07-01", "2026-06-30", 161_403, "2026-07-31"),  # 10-Q TTM column
+        fact("2026-01-01", "2026-06-30", 71_419, "2026-07-31"),   # the real 6-month YTD
+    ])
+    facts = extract_facts(companyfacts(NetCashProvidedByUsedInOperatingActivities=ocf))
+
+    assert sorted(by_key(facts, "operating_cash_flow", "annual")) == [date(2025, 12, 31)]
+    assert all(f.value != 161_403 for f in facts)  # the TTM window isn't any period type
+    assert by_key(facts, "operating_cash_flow", "ytd")[date(2026, 6, 30)].value == 71_419
+
+
+def test_a_fiscal_year_re_reported_in_a_later_10q_is_still_annual():
+    revenue = ("USD", [
+        fact(FY_START, FY_END, 470, "2025-10-31", form="10-K"),
+        fact(FY_START, FY_END, 470, "2026-01-30"),  # re-reported in a 10-Q, filed later
+    ])
+    facts = extract_facts(companyfacts(RevenueFromContractWithCustomerExcludingAssessedTax=revenue))
+    assert by_key(facts, "revenue", "annual")[date(2025, 9, 27)].value == 470

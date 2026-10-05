@@ -31,7 +31,7 @@ raw XBRL awkward is handled here, in one place:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Literal
 
@@ -39,6 +39,11 @@ from typing import Literal
 # e.g. 8-K exhibits and registration statements, which can carry pro forma
 # or partial-period figures.
 REPORTING_FORMS = frozenset({"10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT"})
+# A 12-month period is a fiscal year only if an annual report covered it.
+# Some 10-Qs add trailing-twelve-month columns (Amazon's cash-flow statement
+# has "Twelve Months Ended June 30"), which are 12 months long but aren't a
+# fiscal year — decision #38.
+ANNUAL_FORMS = frozenset({"10-K", "10-K/A", "10-KT"})
 
 # Period-length windows, in days. A fiscal quarter runs 84-98 days in
 # practice (13-week quarters, 52/53-week years); anything in these bands is
@@ -113,6 +118,8 @@ class _Raw:
     accession_no: str | None
     filed: date | None
     concept: str
+    # Was this exact period ever reported in an annual report (ANNUAL_FORMS)?
+    in_annual_report: bool = False
 
 
 def _days(start: date, end: date) -> int:
@@ -133,19 +140,27 @@ def _raw_facts(facts: dict, concept: str, unit: str) -> list[_Raw]:
                 accession_no=entry.get("accn"),
                 filed=date.fromisoformat(entry["filed"]) if entry.get("filed") else None,
                 concept=concept,
+                in_annual_report=entry["form"] in ANNUAL_FORMS,
             )
         )
     return out
 
 
 def _latest_per_period(raws: list[_Raw]) -> dict[tuple[date | None, date], _Raw]:
-    """One value per exact (start, end) period: the most recently filed."""
+    """One value per exact (start, end) period: the most recently filed —
+    remembering whether ANY filing of that period was an annual report, so a
+    fiscal year re-reported later in a 10-Q is still recognised as one."""
     best: dict[tuple[date | None, date], _Raw] = {}
     for raw in raws:
         key = (raw.start, raw.end)
         current = best.get(key)
-        if current is None or (raw.filed or date.min) >= (current.filed or date.min):
+        if current is None:
             best[key] = raw
+            continue
+        winner = raw if (raw.filed or date.min) >= (current.filed or date.min) else current
+        best[key] = replace(
+            winner, in_annual_report=raw.in_annual_report or current.in_annual_report
+        )
     return best
 
 
@@ -186,7 +201,7 @@ def _fact(metric: str, spec: MetricSpec, period, raw: _Raw, *, start=None, value
 
 def _duration_facts(metric: str, spec: MetricSpec, periods: dict) -> list[Fact]:
     durations = [r for (start, _), r in periods.items() if start is not None]
-    annuals = [r for r in durations if _days(r.start, r.end) in YEAR_DAYS]
+    annuals = [r for r in durations if _days(r.start, r.end) in YEAR_DAYS and r.in_annual_report]
     quarters = {r.end: r for r in durations if _days(r.start, r.end) in QUARTER_DAYS}
 
     out = [_fact(metric, spec, "annual", r) for r in annuals]
