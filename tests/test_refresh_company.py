@@ -155,3 +155,38 @@ def test_a_failed_refresh_records_company_refresh_failed(monkeypatch, tmp_path):
             "step": "refresh", "attempts": 1, "cik": CIK,
         }
         assert event.payload_json["error"].startswith("HTTPStatusError:")
+
+
+def test_refresh_stores_the_overview_snapshot_with_the_facts(monkeypatch, tmp_path):
+    """Fed Alphabet's real (trimmed) companyfacts, refresh_company stores the
+    headline numbers /overview reads. Every quarter summed here was checked
+    against its filing (tests/test_xbrl_golden.py, decision #38)."""
+    import json
+    from pathlib import Path
+
+    googl = json.loads((Path(__file__).parent / "fixtures" / "xbrl" / "GOOGL.json").read_text())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/submissions/" in url:
+            return httpx.Response(200, json=SUBMISSIONS)
+        if "/api/xbrl/companyfacts/" in url:
+            return httpx.Response(200, json=googl)
+        return httpx.Response(404)
+
+    client = EdgarClient(contact_email="arya@test.dev", max_per_second=10_000,
+                         transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    monkeypatch.setattr(tasks, "_connector", lambda: EdgarConnector(client, bronze_dir=tmp_path))
+    _seed_company_with_an_old_8k()
+
+    tasks.refresh_company(CIK)
+
+    with db_session.session_scope() as s:
+        snapshot = s.get(Company, CIK).overview
+    # Q3 2025 102,346 + Q4 2025 113,829 (derived) + Q1 2026 109,896 + Q2 2026 119,796 ($M)
+    assert snapshot["revenue_ttm"] == 445_867_000_000
+    assert snapshot["as_of"] == "2026-06-30"
+    assert snapshot["warnings"] == 1  # the (real) 93.7% Q2 2026 net margin
+    series = snapshot["revenue_series"]
+    assert len(series) == 8 and series[-1] == {"end": "2026-06-30", "value": 119_796e6, "derived": False}
+    assert next(p for p in series if p["end"] == "2025-12-31")["derived"] is True

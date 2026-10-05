@@ -205,3 +205,17 @@ def test_clean_data_produces_no_notes():
     facts = [*_four_quarters([100, 110, 120, 130]), year("revenue", 460),
              *[q("net_income", n, 20, concept="NetIncomeLoss") for n in ("2025Q1", "2025Q2")]]
     assert data_notes(facts) == []
+
+
+# --- overview snapshot (financials/overview.py) ----------------------------
+
+
+def test_a_company_without_facts_gets_an_empty_but_valid_snapshot():
+    import json
+
+    from filingsage.financials.overview import overview_snapshot
+
+    snapshot = overview_snapshot([])
+    assert snapshot == {"revenue_ttm": None, "revenue_growth_yoy": None, "net_margin_ttm": None,
+                        "as_of": None, "revenue_series": [], "warnings": 0}
+    json.dumps(snapshot)  # stored as JSONB: must serialise as-is

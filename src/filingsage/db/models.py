@@ -70,6 +70,9 @@ class Company(Base):
     financials_updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Headline numbers for the companies overview, precomputed by
+    # refresh_company from the facts it stores (financials/overview.py).
+    overview: Mapped[dict | None] = mapped_column(PortableJSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

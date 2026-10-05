@@ -58,6 +58,13 @@ def engine():
             # One quarter with a 94% net margin, like Alphabet's Q2 2026 (a huge
             # gain on equity securities): real, but worth a data note.
             s.add(Company(cik=2, ticker="GAIN", name="Gain Corp"))
+            # Refreshed under snapshots, with no facts left behind: whatever
+            # /overview shows for it can only have come from the snapshot.
+            s.add(Company(cik=3, ticker="SNAP", name="Snapshot Co", overview={
+                "revenue_ttm": 123.0, "revenue_growth_yoy": 0.05, "net_margin_ttm": 0.2,
+                "as_of": "2026-06-30", "warnings": 2,
+                "revenue_series": [{"end": "2026-06-30", "value": 31.0, "derived": False}],
+            }))
             s.flush()
             for metric, value in (("revenue", 100.0), ("net_income", 94.0)):
                 s.add(FinancialFact(
@@ -187,3 +194,28 @@ def test_audit_financials_cli_rejects_an_untracked_ticker():
 
     with pytest.raises(SystemExit, match="isn't tracked"):
         cli.main(["audit-financials", "ZZZZ"])
+
+
+def test_overview_reads_stored_snapshots_instead_of_scanning_facts(monkeypatch):
+    from filingsage.api import catalog
+
+    loaded: list[int] = []
+    real = catalog.queries.company_facts
+    monkeypatch.setattr(catalog.queries, "company_facts",
+                        lambda session, cik: loaded.append(cik) or real(session, cik))
+
+    rows = {r["ticker"]: r for r in client.get("/overview").json()}
+
+    snap = rows["SNAP"]
+    assert (snap["revenue_ttm"], snap["warnings"], snap["as_of"]) == (123.0, 2, "2026-06-30")
+    assert snap["revenue_series"] == [{"end": "2026-06-30", "value": 31.0, "derived": False}]
+    assert 3 not in loaded  # its facts were never read
+    assert CIK in loaded    # AAPL has no snapshot yet: computed from its facts
+
+
+def test_overview_rows_carry_a_revenue_series_for_sparklines():
+    rows = {r["ticker"]: r for r in client.get("/overview").json()}
+    series = rows["AAPL"]["revenue_series"]
+    assert [p["value"] for p in series] == [100, 104, 110, 120, 136]  # oldest first
+    assert series[-1]["derived"] is True
+    assert rows["NEWCO"]["revenue_series"] == []

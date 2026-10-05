@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from filingsage.db import queries
 from filingsage.db.session import session_scope
 from filingsage.financials import quality, report
+from filingsage.financials.overview import overview_snapshot
 
 router = APIRouter(tags=["catalog"])
 
@@ -215,6 +216,12 @@ class CompanyEventOut(BaseModel):
     edgar_url: str
 
 
+class RevenuePointOut(BaseModel):
+    end: date
+    value: float
+    derived: bool
+
+
 class OverviewRowOut(BaseModel):
     ticker: str
     name: str
@@ -227,6 +234,7 @@ class OverviewRowOut(BaseModel):
     net_margin_ttm: float | None
     as_of: date | None
     warnings: int  # data notes of severity "warning" (financials/quality.py)
+    revenue_series: list[RevenuePointOut]  # last 8 quarters, oldest first (sparklines)
 
 
 def _detail_or_404(session, ticker: str) -> queries.CompanyDetail:
@@ -242,23 +250,22 @@ def _detail_or_404(session, ticker: str) -> queries.CompanyDetail:
 @router.get("/overview")
 def get_overview() -> list[OverviewRowOut]:
     """Every tracked company with its headline numbers — the market-overview
-    grid. One facts query for all companies, not one per company."""
+    grid. Reads each company's snapshot stored by refresh_company
+    (financials/overview.py) instead of loading every fact of every company
+    per request. A company not refreshed since snapshots were introduced has
+    none yet; only those get computed from their facts here."""
     with session_scope() as session:
         companies = queries.list_companies(session)
-        facts = queries.facts_by_cik(session)
-        sectors = queries.sectors_by_cik(session)
+        stored = queries.overview_inputs(session)
         rows = []
         for c in companies:
-            company_facts = facts.get(c.cik, [])
-            stats = {s.key: s for s in report.key_stats(company_facts)}
+            sector, snapshot = stored.get(c.cik, (None, None))
+            if snapshot is None:
+                snapshot = overview_snapshot(queries.company_facts(session, c.cik))
             rows.append(OverviewRowOut(
-                ticker=c.ticker, name=c.name, sector=sectors.get(c.cik),
+                ticker=c.ticker, name=c.name, sector=sector,
                 filings=c.filings, embedded=c.embedded, latest_filed_at=c.latest_filed_at,
-                revenue_ttm=stats["revenue_ttm"].value,
-                revenue_growth_yoy=stats["revenue_growth_yoy"].value,
-                net_margin_ttm=stats["net_margin_ttm"].value,
-                as_of=stats["revenue_ttm"].as_of,
-                warnings=quality.warning_count(quality.data_notes(company_facts)),
+                **snapshot,
             ))
         return rows
 

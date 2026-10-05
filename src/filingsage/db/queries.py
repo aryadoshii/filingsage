@@ -376,11 +376,6 @@ def company_facts(session: Session, cik: int) -> list[FinancialFact]:
     return list(session.scalars(select(FinancialFact).where(FinancialFact.cik == cik)))
 
 
-def facts_by_cik(session: Session) -> dict[int, list[FinancialFact]]:
-    grouped: dict[int, list[FinancialFact]] = {}
-    for fact in session.scalars(select(FinancialFact)):
-        grouped.setdefault(fact.cik, []).append(fact)
-    return grouped
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,5 +417,11 @@ def company_events(session: Session, cik: int, *, limit: int = 30) -> list[Event
     return out
 
 
-def sectors_by_cik(session: Session) -> dict[int, str | None]:
-    return dict(session.execute(select(Company.cik, Company.sector)).all())
+def overview_inputs(session: Session) -> dict[int, tuple[str | None, dict | None]]:
+    """cik -> (sector, stored overview snapshot or None) for every company."""
+    return {
+        cik: (sector, overview)
+        for cik, sector, overview in session.execute(
+            select(Company.cik, Company.sector, Company.overview)
+        )
+    }

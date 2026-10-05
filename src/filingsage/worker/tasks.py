@@ -37,6 +37,7 @@ from filingsage.db.events import emit_event
 from filingsage.db.models import Chunk as ChunkRow
 from filingsage.db.models import Company, Filing, FilingStatus
 from filingsage.db.session import session_scope
+from filingsage.financials.overview import overview_snapshot
 from filingsage.financials.store import apply_profile, replace_facts
 from filingsage.financials.xbrl import extract_facts
 from filingsage.gold.chunking import chunk_filing, persist_chunks
@@ -261,6 +262,9 @@ def refresh_company(self: Task, cik: int) -> dict:
                 return {"cik": cik, "facts": 0}
             backfilled = apply_profile(session, company, profile)
             fact_count = replace_facts(session, cik, facts)
+            # Same transaction as the facts: the overview can never describe
+            # a different set of facts than the ones stored.
+            company.overview = overview_snapshot(facts)
             company.financials_updated_at = datetime.now(UTC)
             emit_event(
                 session, "company.refreshed", company.ticker,
