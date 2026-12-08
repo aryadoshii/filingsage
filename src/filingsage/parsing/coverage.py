@@ -17,9 +17,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
+from filingsage.parsing.sections import OTHER_SECTION
 from filingsage.parsing.silver import section_document
 
-OTHER = "other"
 MIN_EXPECTED_CHARS = 500
 EXPECTED_SECTIONS: dict[str, tuple[str, ...]] = {
     "10-K": ("business", "risk_factors", "mdna", "market_risk",
@@ -45,7 +45,7 @@ class FilingCoverage:
 
     @property
     def tracked_chars(self) -> int:
-        return sum(n for key, n in self.section_chars.items() if key != OTHER)
+        return sum(n for key, n in self.section_chars.items() if key != OTHER_SECTION)
 
     @property
     def indexed_chars(self) -> int:

@@ -25,6 +25,8 @@ def test_known_sections_get_reader_friendly_names():
 def test_generic_8k_items_and_unknown_keys_still_read_cleanly():
     assert fmt.section_label("item_3.02") == "Item 3.02"
     assert fmt.section_label("something_new") == "Something new"
+    # Never labelled as if it were a known part of the filing.
+    assert fmt.section_label("other") == "Unsectioned filing text"
 
 
 def test_status_labels_use_plain_language_and_a_tone():

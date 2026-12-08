@@ -18,6 +18,12 @@ mixing "parse failure" with "out of scope" would make that metric dishonest.
 10-K/10-Q keep the curated-map skip behavior — their catalogs include genuine
 boilerplate items (exhibits, signatures) excluded on purpose, and both forms
 always contain at least one tracked item, so they can't spuriously quarantine.
+
+The one exception: an untracked item followed by a very long stretch of text is
+not boilerplate. Some filers answer Items with page references and print the
+discussion and statements afterwards, under headings of their own, so all of it
+lands behind "Item 15. Exhibits". That stretch is kept as OTHER_SECTION —
+searchable and cited as such, rather than guessed into a named section.
 """
 
 from __future__ import annotations
@@ -76,6 +82,22 @@ _ITEM_RE = re.compile(
 # that merely starts with "Item N" (e.g. "Item 5.02 of Form 8-K requires..."),
 # not a heading, so the line isn't treated as a marker at all.
 _MAX_INLINE_HEADING_LEN = 200
+# A line that stops mid-sentence. An "Item N" line right after one is a
+# cross-reference the markup put on its own line ("...included in" / "Item 8" /
+# "of this report"), not a heading.
+_MID_SENTENCE_RE = re.compile(
+    r"(?:(?<![\w-])(?:in|see|to|of|under|and|or|the|within|at|with|also)|[,(\u201c])$",
+    re.IGNORECASE,
+)
+
+# Key for text kept outside any tracked Item (10-K/10-Q only).
+OTHER_SECTION = "other"
+OTHER_HEADING = "Text outside the filing's Item sections"
+# Exhibit lists and form summaries in the tracked filers stay under 20,000
+# characters; the stretches that hold real content run past 100,000. The
+# threshold sits in that gap (decision #42).
+OTHER_MIN_CHARS = 40_000
+
 _PART_RE = re.compile(r"^\s*part\s+(i{1,3}|iv)\b", re.IGNORECASE)
 _ROMAN_TO_INT = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 
@@ -128,6 +150,8 @@ def split_sections(lines: list[str], form_type: str) -> list[Section]:
                 continue
         m = _ITEM_RE.match(line)
         if m:
+            if i and _MID_SENTENCE_RE.search(lines[i - 1].rstrip()):
+                continue  # a cross-reference, not a heading
             trailing = m.group(2).strip()
             if len(trailing) > _MAX_INLINE_HEADING_LEN:
                 continue  # prose that merely starts with "Item N", not a marker
@@ -137,9 +161,17 @@ def split_sections(lines: list[str], form_type: str) -> list[Section]:
     for idx, (start, item_no, part, inline_heading) in enumerate(markers):
         lookup_key = (part, item_no) if is_10q else item_no
         key = item_map.get(lookup_key)
+        end = markers[idx + 1][0] if idx + 1 < len(markers) else len(lines)
         if key is None:
             if not is_8k:
-                continue  # 10-K/10-Q: an Item outside our tracked set — skip, don't error
+                # 10-K/10-Q: an Item outside our tracked set is skipped, not an
+                # error — unless what follows is far too long to be that Item.
+                body = "\n".join(line for line in lines[start + 1 : end] if line.strip())
+                if len(body) >= OTHER_MIN_CHARS:
+                    sections.append(
+                        Section(key=OTHER_SECTION, item_no="", heading=OTHER_HEADING, text=body)
+                    )
+                continue
             key = f"item_{item_no.replace('.', '_')}"  # 8-K: full passthrough, never skip
 
         heading = ""
@@ -150,7 +182,6 @@ def split_sections(lines: list[str], form_type: str) -> list[Section]:
             heading = lines[body_start]
             body_start += 1
 
-        end = markers[idx + 1][0] if idx + 1 < len(markers) else len(lines)
         body = "\n".join(line for line in lines[body_start:end] if line.strip())
 
         sections.append(

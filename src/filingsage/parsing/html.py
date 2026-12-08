@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from selectolax.lexbor import LexborHTMLParser
 
-_DROP_TAGS = {"script", "style", "head", "noscript"}
+# ix:header is inline XBRL's metadata block: contexts, units and hidden facts a
+# browser never shows, though it is ordinary text to a parser (about 200,000
+# characters in a large bank's filing).
+_DROP_SELECTORS = ("script", "style", "head", "noscript", r"ix\:header")
 
 
 def html_to_lines(html: str) -> list[str]:
@@ -22,8 +25,8 @@ def html_to_lines(html: str) -> list[str]:
     as two distinct lines instead of one run-on string.
     """
     tree = LexborHTMLParser(html)
-    for tag in _DROP_TAGS:
-        for node in tree.css(tag):
+    for selector in _DROP_SELECTORS:
+        for node in tree.css(selector):
             node.decompose()
 
     text = tree.body.text(separator="\n", deep=True) if tree.body else ""

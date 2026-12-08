@@ -25,6 +25,9 @@ SECTION_LABELS: dict[str, str] = {
     "regulation_fd": "Reg FD disclosure",
     "other_events": "Other events",
     "financial_statements_exhibits": "Financial statements and exhibits",
+    # Text the filer didn't put under any Item heading (decision #42). Said
+    # plainly, so a citation to it doesn't claim to know which part it is.
+    "other": "Unsectioned filing text",
 }
 
 # Pipeline status -> (label a user understands, tone). Tone picks a reserved
