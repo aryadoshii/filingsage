@@ -42,7 +42,7 @@ from filingsage.financials.store import apply_profile, replace_facts
 from filingsage.financials.xbrl import extract_facts
 from filingsage.gold.chunking import chunk_filing, persist_chunks
 from filingsage.gold.vector_store import upsert_chunks
-from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
+from filingsage.parsing.silver import ParseQuarantineError, ParseResult, parse_to_silver
 from filingsage.worker.celery_app import celery_app
 from filingsage.worker.retry import MAX_RETRIES, describe_error, is_transient, retry_delay
 
@@ -331,6 +331,16 @@ def fetch_filing(self: Task, accession_no: str) -> None:
     parse_filing.delay(accession_no)  # only after the fetch committed above
 
 
+def parsed_payload(result: ParseResult) -> dict:
+    """filing.parsed's payload, shared with the rebuild command: the section
+    count plus how much page furniture was stripped, in total and by kind."""
+    return {
+        "section_count": result.section_count,
+        "boilerplate_stripped": sum(result.stripped.values()),
+        "boilerplate_by_kind": result.stripped,
+    }
+
+
 @celery_app.task(bind=True, name="filingsage.parse_filing", max_retries=MAX_RETRIES)
 def parse_filing(self: Task, accession_no: str) -> None:
     """Parse one filing's bronze document into silver Parquet.
@@ -366,9 +376,7 @@ def parse_filing(self: Task, accession_no: str) -> None:
 
             filing.r2_silver_key = str(result.silver_path)
             filing.status = FilingStatus.PARSED.value
-            emit_event(
-                session, "filing.parsed", accession_no, {"section_count": result.section_count}
-            )
+            emit_event(session, "filing.parsed", accession_no, parsed_payload(result))
     except Exception as exc:
         attempts = _retry_if_transient(self, exc)
         _record_failure("filing.failed", accession_no, _failure_payload("parse", exc, attempts))

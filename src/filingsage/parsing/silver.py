@@ -14,6 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from filingsage.connectors.models import FilingRef
+from filingsage.parsing.boilerplate import strip_boilerplate
 from filingsage.parsing.html import html_to_lines
 from filingsage.parsing.sections import Section, split_sections
 
@@ -50,6 +51,7 @@ class ParseResult:
     silver_path: Path
     section_count: int
     duplicate_count: int  # sections dropped as exact duplicates of an earlier one
+    stripped: dict[str, int]  # page-furniture lines/fragments removed, by kind
 
 
 def _dedupe(sections: list[Section]) -> tuple[list[Section], int]:
@@ -85,8 +87,10 @@ def parse_to_silver(bronze_path: Path, ref: FilingRef, silver_dir: Path) -> Pars
     except UnicodeDecodeError as exc:
         raise ParseQuarantineError(f"encoding error reading {bronze_path.name}: {exc}") from exc
 
-    lines = html_to_lines(html)
-    sections = split_sections(lines, ref.form_type)
+    # Page furniture goes before sectioning: a repeated "PART II / Item 8"
+    # page header would otherwise start a new section on every page.
+    cleaned = strip_boilerplate(html_to_lines(html), company=ref.company)
+    sections = split_sections(cleaned.lines, ref.form_type)
     sections = [s for s in sections if len(s.text) >= MIN_SECTION_CHARS]
 
     if not sections:
@@ -125,4 +129,7 @@ def parse_to_silver(bronze_path: Path, ref: FilingRef, silver_dir: Path) -> Pars
     pq.write_table(table, tmp)
     tmp.replace(dest)  # atomic, same reasoning as bronze fetch
 
-    return ParseResult(silver_path=dest, section_count=len(sections), duplicate_count=duplicate_count)
+    return ParseResult(
+        silver_path=dest, section_count=len(sections), duplicate_count=duplicate_count,
+        stripped=cleaned.counts,
+    )
