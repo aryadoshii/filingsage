@@ -247,17 +247,40 @@ def _generate(prompt: str) -> Answer | None:
     return None
 
 
+def _passes_gate(results: list[SearchResult]) -> bool:
+    return bool(results) and results[0].fusion_score >= SCORE_FLOOR
+
+
 def answer_question(
     query: str,
     *,
     ticker: str | None = None,
     form_type: str | None = None,
     since: date | None = None,
+    prefer_since: date | None = None,
+    on_searched: Callable[[date | None], None] | None = None,
 ) -> Answer:
-    """Retrieve, score-gate, and (if warranted) generate a cited answer."""
-    results = search(query, ticker=ticker, form_type=form_type, since=since)  # spec top-40
+    """Retrieve, score-gate, and (if warranted) generate a cited answer.
 
-    if not results or results[0].fusion_score < SCORE_FLOOR:
+    `prefer_since` (gold/recency.py) narrows a first search to recent filings;
+    if that doesn't pass the gate, one retry searches without it. Ignored when
+    the asker set `since`. `on_searched` is told which date restriction the
+    results actually came from, so a caller can say what was searched. It's a
+    callback rather than a field on Answer because Answer is also the JSON
+    schema the LLM is asked to fill.
+    """
+    results: list[SearchResult] = []
+    searched_since = since
+    if since is None and prefer_since is not None:
+        results = search(query, ticker=ticker, form_type=form_type, since=prefer_since)
+        if _passes_gate(results):
+            searched_since = prefer_since
+    if searched_since == since:  # no recent-only attempt, or it found nothing usable
+        results = search(query, ticker=ticker, form_type=form_type, since=since)  # spec top-40
+    if on_searched is not None:
+        on_searched(searched_since)
+
+    if not _passes_gate(results):
         return _insufficient_evidence()
 
     context_results = rerank(query, results, top_k=LLM_CONTEXT_TOP_N)

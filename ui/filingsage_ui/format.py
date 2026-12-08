@@ -273,6 +273,25 @@ def data_note_html(note: dict) -> str:
     )
 
 
+def searched_label(answer: dict) -> str:
+    """What a /qa answer was drawn from, e.g. "Searched AMZN filings from the
+    last 6 months, the company named in your question"."""
+    ticker = answer.get("scope_ticker")
+    filings = f"{ticker} filings" if ticker else "all companies' filings"
+    recency, since = answer.get("scope_recency"), answer.get("scope_since")
+    if recency == "recent":
+        text = f"Searched {filings} from the last 6 months"
+    elif recency == "expanded":
+        text = f"Searched {filings} of any date: nothing matched in the last 6 months"
+    elif since:
+        text = f"Searched {filings} filed since {format_date(since)}"
+    else:
+        text = f"Searched {filings}"
+    if ticker and answer.get("scope_source") == "question":
+        text += " (company named in your question)"
+    return text
+
+
 # /readyz keys -> display names, in the order the dashboard shows them.
 DEPENDENCY_LABELS: dict[str, str] = {"postgres": "Postgres", "redis": "Redis", "qdrant": "Qdrant"}
 

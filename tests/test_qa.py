@@ -244,3 +244,64 @@ def test_resolve_citations_round_trips_a_real_chunk_id(monkeypatch):
 
         # a genuine-looking id with no matching row: absent, not an error
         assert 999_999_999 not in citations
+
+
+# --- recent-first retrieval with one widening retry -------------------------
+
+_RECENT = date(2026, 6, 1)
+
+
+def _run_scoped(monkeypatch, results_for, **kwargs):
+    """Run answer_question with a fake search; return (dates searched, date
+    reported as used, answer). The LLM is stubbed out."""
+    calls: list = []
+    used: list = []
+
+    def fake_search(query, **k):
+        calls.append(k["since"])
+        return results_for(k["since"])
+
+    monkeypatch.setattr(qa, "search", fake_search)
+    monkeypatch.setattr(qa, "rerank", lambda query, results, top_k: results)
+    monkeypatch.setattr(qa, "_generate", lambda prompt: qa.Answer(answer="ok", confidence="low"))
+    answer = qa.answer_question("latest results?", on_searched=used.append, **kwargs)
+    return calls, used, answer
+
+
+def test_recent_filings_are_searched_first_and_enough_is_enough(monkeypatch):
+    calls, used, answer = _run_scoped(
+        monkeypatch, lambda since: [_result(1, 0.8)], prefer_since=_RECENT
+    )
+    assert calls == [_RECENT] and used == [_RECENT]
+    assert answer.answer == "ok"
+
+
+def test_nothing_recent_widens_exactly_once(monkeypatch):
+    calls, used, answer = _run_scoped(
+        monkeypatch, lambda since: [] if since else [_result(1, 0.8)], prefer_since=_RECENT
+    )
+    assert calls == [_RECENT, None] and used == [None]
+    assert answer.answer == "ok"
+
+
+def test_weak_recent_results_also_widen(monkeypatch):
+    calls, _, _ = _run_scoped(
+        monkeypatch,
+        lambda since: [_result(1, qa.SCORE_FLOOR - 0.01 if since else 0.8)],
+        prefer_since=_RECENT,
+    )
+    assert calls == [_RECENT, None]
+
+
+def test_if_widening_finds_nothing_either_it_stops_with_insufficient_evidence(monkeypatch):
+    calls, _, answer = _run_scoped(monkeypatch, lambda since: [], prefer_since=_RECENT)
+    assert calls == [_RECENT, None]
+    assert answer.insufficient_evidence
+
+
+def test_an_explicit_date_filter_is_never_overridden(monkeypatch):
+    asked = date(2025, 1, 1)
+    calls, used, _ = _run_scoped(
+        monkeypatch, lambda since: [], since=asked, prefer_since=_RECENT
+    )
+    assert calls == [asked] and used == [asked]

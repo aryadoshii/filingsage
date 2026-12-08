@@ -316,3 +316,17 @@ def test_note_html_is_escaped_and_keeps_dollar_amounts_literal():
     assert "$112.2B" in html_out and "&lt;b&gt;" in html_out and "<b>" not in html_out
     assert 'class="fs-datanote warn"' in html_out and ">Warning<" in html_out
     assert ">Note<" in fmt.data_note_html(NOTE_INFO)
+
+
+def test_the_searched_label_says_what_an_answer_came_from():
+    named = {"scope_ticker": "AMZN", "scope_source": "question"}
+    assert fmt.searched_label({**named, "scope_recency": "recent", "scope_since": "2026-06-11"}) == (
+        "Searched AMZN filings from the last 6 months (company named in your question)"
+    )
+    assert fmt.searched_label({"scope_ticker": "AMZN", "scope_recency": "expanded"}) == (
+        "Searched AMZN filings of any date: nothing matched in the last 6 months"
+    )
+    assert fmt.searched_label({"scope_since": "2025-01-01"}) == (
+        "Searched all companies' filings filed since 1 Jan 2025"
+    )
+    assert fmt.searched_label({}) == "Searched all companies' filings"

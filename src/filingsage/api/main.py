@@ -30,6 +30,7 @@ from filingsage.db.session import get_engine, session_scope
 from filingsage.gold import rerank
 from filingsage.gold.embedding import embed_texts
 from filingsage.gold.qa import Answer, answer_question
+from filingsage.gold.recency import recent_since
 from filingsage.gold.scope import detect_ticker
 from filingsage.gold.vector_store import COLLECTION_NAME, ensure_collection, get_client
 from filingsage.redis_client import redis_from_url
@@ -264,11 +265,19 @@ def _client_ip(request: Request) -> str:
 
 
 class QAResponse(Answer):
-    """The answer plus which company's filings were searched, so a client
-    can show "Searched AMZN (from your question)" instead of guessing."""
+    """The answer plus what was searched, so a client can say "Searched AMZN
+    filings from the last 6 months" instead of guessing.
+
+    scope_since is the filing-date restriction the answer came from (None =
+    all dates). scope_recency is set when the question asked for recent
+    results: "recent" = answered from the recent window; "expanded" = that
+    found nothing, so all dates were searched.
+    """
 
     scope_ticker: str | None = None
     scope_source: Literal["filter", "question"] | None = None
+    scope_since: date | None = None
+    scope_recency: Literal["recent", "expanded"] | None = None
 
 
 def _infer_ticker(question: str) -> str | None:
@@ -325,11 +334,20 @@ def ask_question(body: QARequest, request: Request) -> QAResponse:
         ticker = _infer_ticker(body.question)
         source = "question" if ticker else None
 
+    prefer_since = None if body.since else recent_since(body.question, form_type=body.form_type)
+    searched: list[date | None] = [body.since]
     try:
         answer = answer_question(
-            body.question, ticker=ticker, form_type=body.form_type, since=body.since
+            body.question, ticker=ticker, form_type=body.form_type, since=body.since,
+            prefer_since=prefer_since, on_searched=searched.append,
         )
-        return QAResponse(**answer.model_dump(), scope_ticker=ticker, scope_source=source)
+        recency = None
+        if prefer_since is not None:
+            recency = "recent" if searched[-1] == prefer_since else "expanded"
+        return QAResponse(
+            **answer.model_dump(), scope_ticker=ticker, scope_source=source,
+            scope_since=searched[-1], scope_recency=recency,
+        )
     except Exception:
         # Never leak internals (LLM/Qdrant errors, stack traces) to the
         # caller — log the real exception server-side, return a generic 503.

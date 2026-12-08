@@ -52,6 +52,8 @@ def test_valid_request_returns_200_with_answer_shape(monkeypatch):
         "insufficient_evidence": False,
         "scope_ticker": "AAPL",
         "scope_source": "filter",
+        "scope_since": None,
+        "scope_recency": None,
     }
 
 
@@ -159,3 +161,45 @@ def test_an_explicit_filter_always_wins_over_inference(monkeypatch):
     body = client.post("/qa", json={"question": "How is Amazon doing?", "ticker": "msft"}).json()
 
     assert (body["scope_ticker"], body["scope_source"]) == ("MSFT", "filter")
+
+
+# --- recent-first scope reporting --------------------------------------------
+
+
+def _fake_answer_using(window_matches: bool, seen: dict):
+    def fake(question, **kwargs):
+        seen.update(kwargs)
+        used = kwargs["prefer_since"] if window_matches else kwargs["since"]
+        kwargs["on_searched"](used if kwargs["prefer_since"] else kwargs["since"])
+        return _ANSWER
+
+    return fake
+
+
+def _ask(monkeypatch, question, window_matches=True, **body):
+    seen: dict = {}
+    monkeypatch.setattr(main, "answer_question", _fake_answer_using(window_matches, seen))
+    monkeypatch.setattr(main, "_infer_ticker", lambda q: None)
+    monkeypatch.setattr(main, "check_rate_limit", lambda ip: True)
+    return client.post("/qa", json={"question": question, **body}).json(), seen
+
+
+def test_a_latest_question_reports_the_recent_window(monkeypatch):
+    body, seen = _ask(monkeypatch, "What are the latest results?")
+    assert seen["prefer_since"] is not None
+    assert body["scope_recency"] == "recent"
+    assert body["scope_since"] == seen["prefer_since"].isoformat()
+
+
+def test_a_widened_search_says_so(monkeypatch):
+    body, _ = _ask(monkeypatch, "What are the latest results?", window_matches=False)
+    assert (body["scope_recency"], body["scope_since"]) == ("expanded", None)
+
+
+def test_other_questions_and_explicit_dates_get_no_recency(monkeypatch):
+    body, seen = _ask(monkeypatch, "What are the risks?")
+    assert seen["prefer_since"] is None and body["scope_recency"] is None
+
+    body, seen = _ask(monkeypatch, "What are the latest results?", since="2025-01-01")
+    assert seen["prefer_since"] is None
+    assert (body["scope_since"], body["scope_recency"]) == ("2025-01-01", None)

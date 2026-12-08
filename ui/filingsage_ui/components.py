@@ -268,15 +268,7 @@ def ask_and_store(question: str, scope: dict, state_key: str) -> None:
 def render_conversation(state_key: str) -> None:
     for turn in st.session_state.get(state_key, []):
         with st.chat_message("user", avatar=":material/person:"):
-            answer = turn["answer"]
-            scoped = answer.get("scope_ticker")
-            if scoped and answer.get("scope_source") == "question":
-                where = f"Searched {scoped}, the company named in your question"
-            elif scoped:
-                where = f"Searched {scoped}"
-            else:
-                where = "Searched all companies"
-            st.markdown(f"{turn['question']}  \n:gray[{where}]")
+            st.markdown(f"{turn['question']}  \n:gray[{fmt.searched_label(turn['answer'])}]")
         with st.chat_message("assistant", avatar=":material/plagiarism:"):
             render_answer(turn["answer"], turn["citations"])
     if st.session_state.get(f"{state_key}_error"):
