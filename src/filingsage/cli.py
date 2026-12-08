@@ -14,10 +14,12 @@ from filingsage.db.session import session_scope
 from filingsage.financials.audit import audit_report
 from filingsage.gold.qa import answer_question, resolve_citations
 from filingsage.gold.retrieval import search
+from filingsage.parsing.coverage import report as coverage_report
 from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
 from filingsage.worker.rebuild import (
     REBUILD_BATCH_DELAY_SECONDS,
     REBUILD_BATCH_SIZE,
+    coverage_of_bronze,
     plan_rebuild,
     rebuild,
 )
@@ -182,6 +184,18 @@ def cmd_audit_financials(args: argparse.Namespace) -> None:
                            period=args.period, limit=args.limit))
 
 
+def cmd_audit_coverage(args: argparse.Namespace) -> None:
+    """Measure how much 10-K/10-Q text lands in sections — reads the database
+    and bronze only, changes nothing."""
+    try:
+        results, absent = coverage_of_bronze(args.tickers)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    print(coverage_report(results))
+    if absent:
+        print(f"\nNo bronze file, not measured: {', '.join(absent)}")
+
+
 def cmd_rebuild(args: argparse.Namespace) -> None:
     """Re-parse, re-chunk and re-embed from bronze (worker/rebuild.py)."""
     try:
@@ -343,6 +357,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     p_audit.add_argument("--period", choices=("quarter", "annual"), default="quarter")
     p_audit.add_argument("--limit", type=int, default=8, help="Latest periods per metric (default 8)")
     p_audit.set_defaults(func=cmd_audit_financials)
+
+    p_coverage = sub.add_parser(
+        "audit-coverage",
+        help="Share of each 10-K/10-Q's text that lands in a section (read-only)",
+    )
+    p_coverage.add_argument("--tickers", nargs="+", help="Default: every tracked company")
+    p_coverage.set_defaults(func=cmd_audit_coverage)
 
     p_rebuild = sub.add_parser(
         "rebuild",

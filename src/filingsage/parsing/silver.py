@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from filingsage.connectors.models import FilingRef
-from filingsage.parsing.boilerplate import strip_boilerplate
+from filingsage.parsing.boilerplate import StripResult, strip_boilerplate
 from filingsage.parsing.html import html_to_lines
 from filingsage.parsing.sections import Section, split_sections
 
@@ -74,6 +74,19 @@ def _dedupe(sections: list[Section]) -> tuple[list[Section], int]:
     return kept, dropped
 
 
+def section_document(
+    html: str, form_type: str, company: str = ""
+) -> tuple[StripResult, list[Section]]:
+    """The text half of parsing, without any I/O: HTML to cleaned lines to the
+    sections that would be indexed. audit-coverage runs this same function, so
+    what it measures is what the pipeline stores."""
+    # Page furniture goes before sectioning: a repeated "PART II / Item 8"
+    # page header would otherwise start a new section on every page.
+    cleaned = strip_boilerplate(html_to_lines(html), company=company)
+    sections = split_sections(cleaned.lines, form_type)
+    return cleaned, [s for s in sections if len(s.text) >= MIN_SECTION_CHARS]
+
+
 def parse_to_silver(bronze_path: Path, ref: FilingRef, silver_dir: Path) -> ParseResult:
     """Parse one bronze document into a silver Parquet file.
 
@@ -87,11 +100,7 @@ def parse_to_silver(bronze_path: Path, ref: FilingRef, silver_dir: Path) -> Pars
     except UnicodeDecodeError as exc:
         raise ParseQuarantineError(f"encoding error reading {bronze_path.name}: {exc}") from exc
 
-    # Page furniture goes before sectioning: a repeated "PART II / Item 8"
-    # page header would otherwise start a new section on every page.
-    cleaned = strip_boilerplate(html_to_lines(html), company=ref.company)
-    sections = split_sections(cleaned.lines, ref.form_type)
-    sections = [s for s in sections if len(s.text) >= MIN_SECTION_CHARS]
+    cleaned, sections = section_document(html, ref.form_type, ref.company)
 
     if not sections:
         raise ParseQuarantineError(

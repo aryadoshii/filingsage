@@ -31,6 +31,7 @@ from filingsage.config import get_settings
 from filingsage.db.events import emit_event
 from filingsage.db.models import Chunk, Company, Filing, FilingStatus
 from filingsage.db.session import session_scope
+from filingsage.parsing.coverage import EXPECTED_SECTIONS, FilingCoverage, measure
 from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
 from filingsage.worker.tasks import _ref_for, chunk_and_embed, parsed_payload
 
@@ -66,15 +67,49 @@ class RebuildReport:
     chunks_after: int = 0
 
 
+def _known_tickers(session, tickers: list[str]) -> set[str]:
+    wanted = {t.upper() for t in tickers}
+    known = set(session.scalars(select(Company.ticker).where(Company.ticker.in_(wanted))))
+    if wanted - known:
+        raise ValueError(f"not tracked: {', '.join(sorted(wanted - known))}")
+    return wanted
+
+
+def coverage_of_bronze(
+    tickers: list[str] | None = None,
+) -> tuple[list[FilingCoverage], list[str]]:
+    """Section coverage of every 10-K/10-Q (None = every company), measured
+    from bronze with the current parser. Read-only. Also returns the accession
+    numbers that have no bronze file, so they aren't silently left out."""
+    results: list[FilingCoverage] = []
+    absent: list[str] = []
+    with session_scope() as session:
+        query = (
+            select(Filing, Company)
+            .join(Company, Company.cik == Filing.cik)
+            .where(Filing.form_type.in_(EXPECTED_SECTIONS))
+            .order_by(Company.ticker, Filing.filed_at, Filing.id)
+        )
+        if tickers is not None:
+            query = query.where(Company.ticker.in_(_known_tickers(session, tickers)))
+        for filing, company in session.execute(query).all():
+            path = Path(filing.r2_bronze_key) if filing.r2_bronze_key else None
+            if path is None or not path.exists():
+                absent.append(filing.accession_no)
+                continue
+            results.append(measure(
+                path.read_text(encoding="utf-8", errors="replace"),
+                ticker=company.ticker, company=company.name, accession_no=filing.accession_no,
+                form_type=filing.form_type, filed_at=filing.filed_at,
+            ))
+    return results, absent
+
+
 def plan_rebuild(tickers: list[str] | None = None) -> list[Target]:
     """The filings a rebuild would process (None = every company), oldest
     filing first. Read-only. Raises ValueError for an untracked ticker."""
     with session_scope() as session:
-        if tickers is not None:
-            wanted = {t.upper() for t in tickers}
-            known = set(session.scalars(select(Company.ticker).where(Company.ticker.in_(wanted))))
-            if wanted - known:
-                raise ValueError(f"not tracked: {', '.join(sorted(wanted - known))}")
+        wanted = None if tickers is None else _known_tickers(session, tickers)
         chunk_counts = dict(
             session.execute(select(Chunk.filing_id, func.count()).group_by(Chunk.filing_id)).all()
         )

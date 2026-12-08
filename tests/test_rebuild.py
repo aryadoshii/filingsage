@@ -233,3 +233,21 @@ def test_cli_dry_run_changes_nothing(qdrant, tmp_path, capsys):
 def test_cli_needs_tickers_or_all():
     with pytest.raises(SystemExit):
         cli.main(["rebuild"])
+
+
+def test_coverage_audit_reads_every_10k_and_10q_with_bronze(qdrant, tmp_path):
+    _seed(tmp_path, "acc-8k", sections=2)  # 8-Ks aren't part of the audit
+    _seed(tmp_path, "acc-10k", sections=2, status=FilingStatus.FETCHED.value)
+    _seed(tmp_path, "acc-gone", sections=2, cik=2)
+    with db_session.session_scope() as s:
+        for acc in ("acc-10k", "acc-gone"):
+            s.scalar(select(Filing).where(Filing.accession_no == acc)).form_type = "10-K"
+    (tmp_path / "acc-gone.htm").unlink()
+
+    results, absent = rb.coverage_of_bronze()
+
+    assert [r.accession_no for r in results] == ["acc-10k"]  # fetched, not yet parsed: counted
+    assert absent == ["acc-gone"]  # reported, not silently skipped
+    assert rb.coverage_of_bronze(["OTHR"]) == ([], ["acc-gone"])
+    with pytest.raises(ValueError, match="not tracked"):
+        rb.coverage_of_bronze(["NOPE"])
