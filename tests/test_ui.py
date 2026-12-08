@@ -27,6 +27,7 @@ def test_generic_8k_items_and_unknown_keys_still_read_cleanly():
     assert fmt.section_label("something_new") == "Something new"
     # Never labelled as if it were a known part of the filing.
     assert fmt.section_label("other") == "Unsectioned filing text"
+    assert fmt.section_label("press_release") == "Earnings press release (Exhibit 99.1)"
 
 
 def test_status_labels_use_plain_language_and_a_tone():

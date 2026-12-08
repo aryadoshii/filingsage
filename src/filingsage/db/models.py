@@ -89,6 +89,9 @@ class Filing(Base):
     primary_document: Mapped[str] = mapped_column(Text)
     r2_bronze_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     r2_silver_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # File name of the earnings press release (Exhibit 99.1) held in bronze
+    # beside the primary document; null when the filing has none (decision #44).
+    exhibit_document: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 8-K item codes as EDGAR lists them ("2.02,9.01") — what kind of event
     # the filing reports. Null for 10-K/10-Q and for filings discovered
     # before this column existed (backfilled by refresh_company).

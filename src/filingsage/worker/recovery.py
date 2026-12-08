@@ -40,7 +40,7 @@ from filingsage.db.events import emit_event
 from filingsage.db.models import Filing, FilingStatus
 from filingsage.db.session import session_scope
 from filingsage.worker.celery_app import celery_app
-from filingsage.worker.tasks import chunk_and_embed, fetch_filing, parse_filing
+from filingsage.worker.tasks import chunk_and_embed, exhibit_path, fetch_filing, parse_filing
 
 logger = logging.getLogger(__name__)
 
@@ -103,14 +103,15 @@ def _exists(key: str | None) -> bool:
 
 
 def _bronze_intact(filing: Filing) -> bool:
-    return _exists(filing.r2_bronze_key)
+    release = exhibit_path(filing)
+    return _exists(filing.r2_bronze_key) and (release is None or release.exists())
 
 
 def _missing_input(filing: Filing) -> str | None:
     """Why the next step for this filing can't run from what's on disk, or
     None if it can. fetch reads nothing local; parse reads bronze; embed
     reads silver."""
-    if filing.status == FilingStatus.FETCHED.value and not _exists(filing.r2_bronze_key):
+    if filing.status == FilingStatus.FETCHED.value and not _bronze_intact(filing):
         return "bronze missing on disk"
     if filing.status == FilingStatus.PARSED.value and not _exists(filing.r2_silver_key):
         return "silver missing on disk"

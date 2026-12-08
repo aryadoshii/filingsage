@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from filingsage.config import get_settings
 from filingsage.connectors import EdgarClient, EdgarConnector, FilingRef
+from filingsage.connectors.edgar import wants_press_release
 from filingsage.connectors.rate_limit import shared_edgar_limiter
 from filingsage.db.events import emit_event
 from filingsage.db.models import Chunk as ChunkRow
@@ -80,7 +81,15 @@ def _ref_for(filing: Filing, company: Company) -> FilingRef:
         form_type=filing.form_type,
         filed_at=filing.filed_at,
         primary_document=filing.primary_document,
+        items=filing.items or "",
     )
+
+
+def exhibit_path(filing: Filing) -> Path | None:
+    """Where a filing's press release is in bronze, or None if it has none."""
+    if not filing.exhibit_document or not filing.r2_bronze_key:
+        return None
+    return Path(filing.r2_bronze_key).parent / filing.exhibit_document
 
 
 def _retry_if_transient(task: Task, exc: Exception) -> int:
@@ -302,7 +311,9 @@ def scheduled_ingest() -> dict:
 
 @celery_app.task(bind=True, name="filingsage.fetch_filing", max_retries=MAX_RETRIES)
 def fetch_filing(self: Task, accession_no: str) -> None:
-    """Fetch one filing's primary document into bronze; enqueue parse_filing.
+    """Fetch one filing's primary document into bronze — and, for an earnings
+    8-K, its press release (Exhibit 99.1) — then enqueue parse_filing. Both or
+    neither: a failed exhibit fails the step, which retries.
 
     Status change, bronze key, and the filing.fetched event all commit in one
     session_scope — a crash mid-task can never leave the DB claiming FETCHED
@@ -320,9 +331,14 @@ def fetch_filing(self: Task, accession_no: str) -> None:
             ref = _ref_for(filing, company)
 
             path = connector.fetch_raw(ref)
+            payload = {"path": str(path)}
+            if wants_press_release(filing.form_type, filing.items):
+                release = connector.fetch_press_release(ref)
+                filing.exhibit_document = release.name if release else None
+                payload["exhibit"] = filing.exhibit_document
             filing.r2_bronze_key = str(path)
             filing.status = FilingStatus.FETCHED.value
-            emit_event(session, "filing.fetched", accession_no, {"path": str(path)})
+            emit_event(session, "filing.fetched", accession_no, payload)
     except Exception as exc:
         attempts = _retry_if_transient(self, exc)
         _record_failure("filing.failed", accession_no, _failure_payload("fetch", exc, attempts))
@@ -334,11 +350,14 @@ def fetch_filing(self: Task, accession_no: str) -> None:
 def parsed_payload(result: ParseResult) -> dict:
     """filing.parsed's payload, shared with the rebuild command: the section
     count plus how much page furniture was stripped, in total and by kind."""
-    return {
+    payload = {
         "section_count": result.section_count,
         "boilerplate_stripped": sum(result.stripped.values()),
         "boilerplate_by_kind": result.stripped,
     }
+    if result.press_release_chars:
+        payload["press_release_chars"] = result.press_release_chars
+    return payload
 
 
 @celery_app.task(bind=True, name="filingsage.parse_filing", max_retries=MAX_RETRIES)
@@ -368,7 +387,10 @@ def parse_filing(self: Task, accession_no: str) -> None:
             bronze_path = Path(filing.r2_bronze_key)
 
             try:
-                result = parse_to_silver(bronze_path, ref, settings.data_dir / "silver")
+                result = parse_to_silver(
+                    bronze_path, ref, settings.data_dir / "silver",
+                    exhibit_path=exhibit_path(filing),
+                )
             except ParseQuarantineError as exc:
                 filing.status = FilingStatus.QUARANTINED.value
                 emit_event(session, "filing.parse_failed", accession_no, {"reason": str(exc)})

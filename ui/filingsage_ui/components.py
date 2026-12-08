@@ -244,8 +244,10 @@ def render_answer(answer: dict, citations: list[dict]) -> None:
                 f'<div class="fs-meta">{html.escape(citation["company"])}, accession '
                 f'{html.escape(citation["accession_no"])}</div>'
             )
+            exhibit = citation["section"] == "press_release"
             st.link_button(
-                "Open filing on sec.gov", citation["edgar_url"], icon=":material/open_in_new:"
+                "Open exhibit on sec.gov" if exhibit else "Open filing on sec.gov",
+                citation["edgar_url"], icon=":material/open_in_new:",
             )
 
 

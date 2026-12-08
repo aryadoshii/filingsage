@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from filingsage.connectors import edgar_items
 from filingsage.db.models import Chunk, Company, Event, Filing, FilingStatus, FinancialFact
+from filingsage.parsing.sections import PRESS_RELEASE_SECTION
 
 EDGAR_ARCHIVES = "https://www.sec.gov/Archives/edgar/data"
 
@@ -315,6 +316,7 @@ def get_citations(session: Session, chunk_ids: list[int]) -> list[CitationRow]:
             Filing.filed_at,
             Filing.cik,
             Filing.primary_document,
+            Filing.exhibit_document,
             Company.ticker,
             Company.name,
         )
@@ -333,7 +335,13 @@ def get_citations(session: Session, chunk_ids: list[int]) -> list[CitationRow]:
             section=row.section,
             accession_no=row.accession_no,
             text=row.text,
-            edgar_url=edgar_document_url(row.cik, row.accession_no, row.primary_document),
+            # A passage from the press release links to the exhibit itself.
+            edgar_url=edgar_document_url(
+                row.cik, row.accession_no,
+                row.exhibit_document
+                if row.section == PRESS_RELEASE_SECTION and row.exhibit_document
+                else row.primary_document,
+            ),
         )
         for row in rows
     ]

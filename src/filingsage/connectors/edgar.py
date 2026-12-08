@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Protocol
 
 import httpx
+from selectolax.lexbor import LexborHTMLParser
 
 from filingsage import __version__
 from filingsage.connectors.base import SourceConnector
+from filingsage.connectors.edgar_items import parse_items
 from filingsage.connectors.models import CompanyProfile, FilingRef
 
 TICKER_MAP_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -31,10 +33,40 @@ COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.js
 ARCHIVES_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession_nodash}/{document}"
 DEFAULT_FORMS: tuple[str, ...] = ("10-K", "10-Q", "8-K")
 RETRYABLE_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
+SEC_BASE_URL = "https://www.sec.gov"
+# The earnings press release (decision #44): the one exhibit we download, and
+# only for 8-Ks that report results of operations.
+EARNINGS_ITEM = "2.02"
+PRESS_RELEASE_TYPES = frozenset({"EX-99.1", "EX-99.01"})
+_TEXT_SUFFIXES = (".htm", ".html", ".txt")
 
 
 class UnknownTickerError(LookupError):
     """Ticker not present in SEC's company_tickers.json mapping."""
+
+
+def wants_press_release(form_type: str, items: str | None) -> bool:
+    return form_type == "8-K" and EARNINGS_ITEM in parse_items(items)
+
+
+def find_press_release(index_html: str) -> str | None:
+    """The Exhibit 99.1 path ("/Archives/...") in a filing's index page, or None.
+
+    The index's document table names each file's type; file names themselves
+    follow no rule (exhibit991.htm, q3fy27pr.htm, a3q26erfexhibit991...), so
+    they are read from the table, never guessed. Only a text document under
+    /Archives/ counts: a PDF or image can't be indexed.
+    """
+    for row in LexborHTMLParser(index_html).css("table.tableFile tr"):
+        cells = row.css("td")  # Seq, Description, Document, Type, Size
+        if len(cells) < 4 or cells[3].text(strip=True).upper() not in PRESS_RELEASE_TYPES:
+            continue
+        link = cells[2].css_first("a")
+        href = (link.attributes.get("href") or "") if link else ""
+        href = href.removeprefix("/ix?doc=")
+        if href.startswith("/Archives/edgar/data/") and href.lower().endswith(_TEXT_SUFFIXES):
+            return href
+    return None
 
 
 class Limiter(Protocol):
@@ -244,13 +276,36 @@ class EdgarConnector(SourceConnector):
         leave a truncated document that a later run mistakes for real bronze.
         """
         dest = self.bronze_path(ref)
-        if dest.exists():
-            return dest
-        url = ARCHIVES_URL.format(
+        return self._download(self._archive_url(ref, ref.primary_document), dest)
+
+    def fetch_press_release(self, ref: FilingRef) -> Path | None:
+        """Fetch the filing's Exhibit 99.1 into bronze, next to the primary
+        document, or None if its index lists none.
+
+        Two requests at most (the index page, then the exhibit), and none on a
+        re-run: both files are kept, so "this filing has no 99.1" is answered
+        from disk too. The file keeps EDGAR's name, which is also what the
+        sec.gov link to it needs.
+        """
+        folder = self.bronze_path(ref).parent
+        index_name = f"{ref.accession_number}-index.htm"
+        index = self._download(self._archive_url(ref, index_name), folder / index_name)
+        href = find_press_release(index.read_text(encoding="utf-8", errors="replace"))
+        if href is None:
+            return None
+        return self._download(f"{SEC_BASE_URL}{href}", folder / href.rsplit("/", 1)[-1])
+
+    def _archive_url(self, ref: FilingRef, document: str) -> str:
+        return ARCHIVES_URL.format(
             cik=ref.cik,
             accession_nodash=ref.accession_number.replace("-", ""),
-            document=ref.primary_document,
+            document=document,
         )
+
+    def _download(self, url: str, dest: Path) -> Path:
+        """Fetch into immutable bronze, unless already there. Atomic write."""
+        if dest.exists():
+            return dest
         payload = self._client.get_bytes(url)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".tmp")

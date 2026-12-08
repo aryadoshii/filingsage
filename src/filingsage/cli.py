@@ -8,6 +8,7 @@ from datetime import date
 
 from filingsage.config import get_settings
 from filingsage.connectors import EdgarClient, EdgarConnector, FilingRef
+from filingsage.connectors.edgar import wants_press_release
 from filingsage.connectors.rate_limit import shared_edgar_limiter
 from filingsage.db import queries
 from filingsage.db.session import session_scope
@@ -16,6 +17,12 @@ from filingsage.gold.qa import answer_question, resolve_citations
 from filingsage.gold.retrieval import search
 from filingsage.parsing.coverage import report as coverage_report
 from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
+from filingsage.worker.exhibits import (
+    BACKFILL_BATCH_DELAY_SECONDS,
+    BACKFILL_BATCH_SIZE,
+    backfill,
+    plan_backfill,
+)
 from filingsage.worker.rebuild import (
     REBUILD_BATCH_DELAY_SECONDS,
     REBUILD_BATCH_SIZE,
@@ -80,8 +87,12 @@ def cmd_parse(args: argparse.Namespace) -> None:
         print(f"\n{ticker}: parsing {min(args.limit, len(rows))} of {len(rows)} filings")
         for ref in rows[: args.limit]:
             bronze_path = connector.fetch_raw(ref)
+            release = (connector.fetch_press_release(ref)
+                       if wants_press_release(ref.form_type, ref.items) else None)
             try:
-                result = parse_to_silver(bronze_path, ref, settings.data_dir / "silver")
+                result = parse_to_silver(
+                    bronze_path, ref, settings.data_dir / "silver", exhibit_path=release
+                )
             except ParseQuarantineError as exc:
                 print(f"  {ref.filed_at}  {ref.form_type:<5} QUARANTINED — {exc}")
                 continue
@@ -196,10 +207,44 @@ def cmd_audit_coverage(args: argparse.Namespace) -> None:
         print(f"\nNo bronze file, not measured: {', '.join(absent)}")
 
 
+def cmd_backfill_exhibits(args: argparse.Namespace) -> None:
+    """Download Exhibit 99.1 for earnings 8-Ks already held (worker/exhibits.py)."""
+    try:
+        candidates = plan_backfill(args.tickers)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    print(f"{len(candidates)} earnings 8-K(s) (item 2.02) to check.")
+    if args.dry_run:
+        counts: dict[str, int] = {}
+        for c in candidates:
+            counts[c.ticker] = counts.get(c.ticker, 0) + 1
+        for ticker, n in counts.items():
+            print(f"  {ticker:6} {n:4}")
+        print("Dry run: nothing downloaded.")
+        return
+
+    started = time.monotonic()
+    report = backfill(
+        candidates, batch_size=args.batch_size, batch_delay_seconds=args.batch_delay,
+        progress=lambda m: print(f"[{time.monotonic() - started:6.0f}s] {m}", flush=True),
+    )
+    print(f"\nFetched {len(report.fetched)}, already there {len(report.present)}, "
+          f"no Exhibit 99.1 listed {len(report.none_listed)}, failed {len(report.failed)} "
+          f"in {time.monotonic() - started:.0f}s.")
+    for accession_no in report.none_listed:
+        print(f"  {accession_no}: no Exhibit 99.1")
+    for accession_no, why in report.failed:
+        print(f"  {accession_no}: {why}")
+    if report.fetched:
+        print("\nNext: python -m filingsage.cli rebuild --all --with-exhibit")
+    if report.failed:
+        raise SystemExit(1)
+
+
 def cmd_rebuild(args: argparse.Namespace) -> None:
     """Re-parse, re-chunk and re-embed from bronze (worker/rebuild.py)."""
     try:
-        targets = plan_rebuild(None if args.all else args.tickers)
+        targets = plan_rebuild(None if args.all else args.tickers, with_exhibit=args.with_exhibit)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     present = [t for t in targets if t.bronze_present]
@@ -365,6 +410,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     p_coverage.add_argument("--tickers", nargs="+", help="Default: every tracked company")
     p_coverage.set_defaults(func=cmd_audit_coverage)
 
+    p_backfill = sub.add_parser(
+        "backfill-exhibits",
+        help="Download Exhibit 99.1 (the earnings press release) for 8-Ks already held",
+    )
+    p_backfill.add_argument("--tickers", nargs="+", help="Default: every tracked company")
+    p_backfill.add_argument("--batch-size", type=int, default=BACKFILL_BATCH_SIZE,
+                            help=f"Filings per batch (default {BACKFILL_BATCH_SIZE})")
+    p_backfill.add_argument("--batch-delay", type=float, default=BACKFILL_BATCH_DELAY_SECONDS,
+                            help=f"Seconds between batches (default {BACKFILL_BATCH_DELAY_SECONDS:.0f})")
+    p_backfill.add_argument("--dry-run", action="store_true",
+                            help="List what would be checked without downloading")
+    p_backfill.set_defaults(func=cmd_backfill_exhibits)
+
     p_rebuild = sub.add_parser(
         "rebuild",
         help="Re-parse bronze, re-chunk and re-embed (after a parsing or chunking change)",
@@ -372,6 +430,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     which = p_rebuild.add_mutually_exclusive_group(required=True)
     which.add_argument("--tickers", nargs="+", help="Only these companies")
     which.add_argument("--all", action="store_true", help="Every tracked company")
+    p_rebuild.add_argument("--with-exhibit", action="store_true",
+                           help="Only filings that hold a press release (Exhibit 99.1)")
     p_rebuild.add_argument("--batch-size", type=int, default=REBUILD_BATCH_SIZE,
                            help=f"Filings per batch (default {REBUILD_BATCH_SIZE})")
     p_rebuild.add_argument("--batch-delay", type=float, default=REBUILD_BATCH_DELAY_SECONDS,

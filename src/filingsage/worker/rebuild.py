@@ -33,7 +33,7 @@ from filingsage.db.models import Chunk, Company, Filing, FilingStatus
 from filingsage.db.session import session_scope
 from filingsage.parsing.coverage import EXPECTED_SECTIONS, FilingCoverage, measure
 from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
-from filingsage.worker.tasks import _ref_for, chunk_and_embed, parsed_payload
+from filingsage.worker.tasks import _ref_for, chunk_and_embed, exhibit_path, parsed_payload
 
 REBUILD_BATCH_SIZE = 5
 REBUILD_BATCH_DELAY_SECONDS = 20.0
@@ -105,9 +105,16 @@ def coverage_of_bronze(
     return results, absent
 
 
-def plan_rebuild(tickers: list[str] | None = None) -> list[Target]:
+def _bronze_present(filing: Filing) -> bool:
+    release = exhibit_path(filing)
+    return bool(filing.r2_bronze_key) and Path(filing.r2_bronze_key).exists() \
+        and (release is None or release.exists())
+
+
+def plan_rebuild(tickers: list[str] | None = None, *, with_exhibit: bool = False) -> list[Target]:
     """The filings a rebuild would process (None = every company), oldest
-    filing first. Read-only. Raises ValueError for an untracked ticker."""
+    filing first. `with_exhibit` keeps only those holding a press release.
+    Read-only. Raises ValueError for an untracked ticker."""
     with session_scope() as session:
         wanted = None if tickers is None else _known_tickers(session, tickers)
         chunk_counts = dict(
@@ -121,10 +128,12 @@ def plan_rebuild(tickers: list[str] | None = None) -> list[Target]:
         )
         if tickers is not None:
             query = query.where(Company.ticker.in_(wanted))
+        if with_exhibit:
+            query = query.where(Filing.exhibit_document.is_not(None))
         return [
             Target(
                 accession_no=f.accession_no, ticker=ticker, form_type=f.form_type, status=f.status,
-                bronze_present=bool(f.r2_bronze_key) and Path(f.r2_bronze_key).exists(),
+                bronze_present=_bronze_present(f),
                 chunks=chunk_counts.get(f.id, 0),
             )
             for f, ticker in session.execute(query).all()
@@ -138,7 +147,8 @@ def _reparse(accession_no: str) -> dict[str, int]:
         filing = session.scalar(select(Filing).where(Filing.accession_no == accession_no))
         company = session.get(Company, filing.cik)
         result = parse_to_silver(
-            Path(filing.r2_bronze_key), _ref_for(filing, company), get_settings().data_dir / "silver"
+            Path(filing.r2_bronze_key), _ref_for(filing, company), get_settings().data_dir / "silver",
+            exhibit_path=exhibit_path(filing),
         )
         session.execute(delete(Chunk).where(Chunk.filing_id == filing.id))
         filing.status = FilingStatus.PARSED.value

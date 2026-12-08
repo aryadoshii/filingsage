@@ -25,6 +25,8 @@ SECTION_LABELS: dict[str, str] = {
     "regulation_fd": "Reg FD disclosure",
     "other_events": "Other events",
     "financial_statements_exhibits": "Financial statements and exhibits",
+    # An 8-K's exhibit rather than one of its Items (decision #44).
+    "press_release": "Earnings press release (Exhibit 99.1)",
     # Text the filer didn't put under any Item heading (decision #42). Said
     # plainly, so a citation to it doesn't claim to know which part it is.
     "other": "Unsectioned filing text",
