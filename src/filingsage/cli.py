@@ -2,6 +2,7 @@
 call library code, print. All logic lives in the library where tests reach it."""
 
 import argparse
+import time
 from collections.abc import Sequence
 from datetime import date
 
@@ -14,6 +15,12 @@ from filingsage.financials.audit import audit_report
 from filingsage.gold.qa import answer_question, resolve_citations
 from filingsage.gold.retrieval import search
 from filingsage.parsing.silver import ParseQuarantineError, parse_to_silver
+from filingsage.worker.rebuild import (
+    REBUILD_BATCH_DELAY_SECONDS,
+    REBUILD_BATCH_SIZE,
+    plan_rebuild,
+    rebuild,
+)
 from filingsage.worker.recovery import (
     RECOVERY_BATCH_DELAY_SECONDS,
     RECOVERY_BATCH_SIZE,
@@ -175,6 +182,41 @@ def cmd_audit_financials(args: argparse.Namespace) -> None:
                            period=args.period, limit=args.limit))
 
 
+def cmd_rebuild(args: argparse.Namespace) -> None:
+    """Re-parse, re-chunk and re-embed from bronze (worker/rebuild.py)."""
+    try:
+        targets = plan_rebuild(None if args.all else args.tickers)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    present = [t for t in targets if t.bronze_present]
+    print(f"{len(targets)} filing(s) selected, {sum(t.chunks for t in targets)} chunks today; "
+          f"{len(targets) - len(present)} without a bronze file.")
+    if args.dry_run:
+        by_ticker: dict[str, list] = {}
+        for t in present:
+            by_ticker.setdefault(t.ticker, []).append(t)
+        for ticker, rows in by_ticker.items():
+            print(f"  {ticker:6} {len(rows):4} filings  {sum(r.chunks for r in rows):6} chunks")
+        print("Dry run: nothing changed.")
+        return
+
+    started = time.monotonic()
+    report = rebuild(
+        targets, batch_size=args.batch_size, batch_delay_seconds=args.batch_delay,
+        progress=lambda m: print(f"[{time.monotonic() - started:6.0f}s] {m}", flush=True),
+    )
+    elapsed = time.monotonic() - started
+    print(f"\nRebuilt {len(report.rebuilt)}, skipped {len(report.skipped)}, "
+          f"failed {len(report.failed)} in {elapsed / 60:.1f} min.")
+    print(f"Chunks for rebuilt filings: {report.chunks_before} -> {report.chunks_after}")
+    print("Page furniture removed: "
+          + (", ".join(f"{k} {v}" for k, v in report.stripped.items()) or "none"))
+    for accession_no, why in [*report.skipped, *report.failed]:
+        print(f"  {accession_no}: {why}")
+    if report.failed:
+        raise SystemExit(1)
+
+
 def cmd_ask(args: argparse.Namespace) -> None:
     result = answer_question(
         args.query, ticker=args.ticker, form_type=args.form_type, since=args.since
@@ -301,6 +343,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     p_audit.add_argument("--period", choices=("quarter", "annual"), default="quarter")
     p_audit.add_argument("--limit", type=int, default=8, help="Latest periods per metric (default 8)")
     p_audit.set_defaults(func=cmd_audit_financials)
+
+    p_rebuild = sub.add_parser(
+        "rebuild",
+        help="Re-parse bronze, re-chunk and re-embed (after a parsing or chunking change)",
+    )
+    which = p_rebuild.add_mutually_exclusive_group(required=True)
+    which.add_argument("--tickers", nargs="+", help="Only these companies")
+    which.add_argument("--all", action="store_true", help="Every tracked company")
+    p_rebuild.add_argument("--batch-size", type=int, default=REBUILD_BATCH_SIZE,
+                           help=f"Filings per batch (default {REBUILD_BATCH_SIZE})")
+    p_rebuild.add_argument("--batch-delay", type=float, default=REBUILD_BATCH_DELAY_SECONDS,
+                           help=f"Seconds between batches (default {REBUILD_BATCH_DELAY_SECONDS:.0f})")
+    p_rebuild.add_argument("--dry-run", action="store_true",
+                           help="List what would be rebuilt without changing anything")
+    p_rebuild.set_defaults(func=cmd_rebuild)
 
     p_ask = sub.add_parser(
         "ask", help="Cited Q&A over embedded filing chunks (spec §6 step 4, straight RAG)"

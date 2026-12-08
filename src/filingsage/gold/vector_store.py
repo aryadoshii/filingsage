@@ -58,6 +58,8 @@ PAYLOAD_INDEXES: dict[str, models.PayloadSchemaType] = {
     # DATETIME, not KEYWORD: `since` is a range filter (DatetimeRange gte),
     # and an exact-match keyword index can't serve a range query.
     "filed_at": models.PayloadSchemaType.DATETIME,
+    # delete_by_accession() filters on it before every (re-)embed.
+    "accession_number": models.PayloadSchemaType.KEYWORD,
 }
 
 
@@ -97,6 +99,27 @@ def _create_collection(client: QdrantClient) -> None:
             # corpus statistics, at query time.
             SPARSE_VECTOR_NAME: models.SparseVectorParams(modifier=models.Modifier.IDF),
         },
+    )
+
+
+def delete_by_accession(accession_number: str, client: QdrantClient | None = None) -> None:
+    """Remove every point of one filing.
+
+    Upsert alone can't replace a filing's vectors: point ids come from
+    (accession, seq), so if re-chunking yields FEWER chunks, the points for
+    the higher seq numbers would stay behind, still searchable, pointing at
+    chunk rows that no longer exist.
+    """
+    client = client or get_client()
+    ensure_collection(client)
+    client.delete(
+        collection_name=COLLECTION_NAME,
+        points_selector=models.FilterSelector(
+            filter=models.Filter(must=[models.FieldCondition(
+                key="accession_number", match=models.MatchValue(value=accession_number)
+            )])
+        ),
+        wait=True,
     )
 
 

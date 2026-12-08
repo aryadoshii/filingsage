@@ -41,7 +41,7 @@ from filingsage.financials.overview import overview_snapshot
 from filingsage.financials.store import apply_profile, replace_facts
 from filingsage.financials.xbrl import extract_facts
 from filingsage.gold.chunking import chunk_filing, persist_chunks
-from filingsage.gold.vector_store import upsert_chunks
+from filingsage.gold.vector_store import delete_by_accession, upsert_chunks
 from filingsage.parsing.silver import ParseQuarantineError, ParseResult, parse_to_silver
 from filingsage.worker.celery_app import celery_app
 from filingsage.worker.retry import MAX_RETRIES, describe_error, is_transient, retry_delay
@@ -420,6 +420,9 @@ def chunk_and_embed(self: Task, accession_no: str) -> None:
                 )
             )
 
+            # Replace, don't merge: an earlier run (or an interrupted rebuild)
+            # may have left points this chunking no longer produces.
+            delete_by_accession(accession_no)
             point_ids = upsert_chunks(
                 rows,
                 accession_number=accession_no,

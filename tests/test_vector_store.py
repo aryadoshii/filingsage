@@ -108,7 +108,8 @@ class _IndexSpyClient:
 
 
 def test_ensure_collection_creates_an_index_for_every_filtered_field():
-    """retrieval.py filters on ticker, form_type and filed_at — each needs a
+    """retrieval.py filters on ticker, form_type and filed_at, and
+    delete_by_accession on accession_number — each needs a
     payload index, or Qdrant Cloud rejects the filtered query outright
     (`400 Index required but not found`, seen in production)."""
     spy = _IndexSpyClient(QdrantClient(":memory:"))
@@ -119,6 +120,7 @@ def test_ensure_collection_creates_an_index_for_every_filtered_field():
         "ticker": models.PayloadSchemaType.KEYWORD,
         "form_type": models.PayloadSchemaType.KEYWORD,
         "filed_at": models.PayloadSchemaType.DATETIME,  # range filter, not exact match
+        "accession_number": models.PayloadSchemaType.KEYWORD,
     }
 
 
@@ -130,7 +132,9 @@ def test_ensure_collection_adds_only_missing_indexes_to_an_existing_collection()
     ensure_collection(spy)
 
     assert spy.create_collection_calls == 0
-    assert sorted(field for field, _ in spy.index_calls) == ["filed_at", "form_type"]
+    assert sorted(field for field, _ in spy.index_calls) == [
+        "accession_number", "filed_at", "form_type"
+    ]
 
 
 def test_ensure_collection_is_a_noop_when_collection_and_indexes_exist():
