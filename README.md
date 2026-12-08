@@ -40,7 +40,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Compare companies; what changed vs. the last filing | 🗺️ Roadmap |
 | Production web frontend (Next.js) | 🗺️ Roadmap |
 
-**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 358 tests.
+**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 408 tests.
 
 ---
 
@@ -191,19 +191,20 @@ curl -s localhost:8000/readyz      # Postgres / Redis / Qdrant: 200 when all ans
 docker compose exec api python -m filingsage.cli reconcile    # re-queue stuck filings now (beat does it every 30 min)
 docker compose exec api python -m filingsage.cli audit-financials GOOGL   # every figure with its XBRL tag and source filing
 docker compose exec worker python -m filingsage.cli rebuild --all --dry-run   # re-derive text and vectors after a parser change
+docker compose exec worker python -m filingsage.cli audit-coverage   # share of each 10-K/10-Q that is searchable, and where
+python scripts/check_example_questions.py          # does every example question on the dashboard still get answered?
 docker compose exec worker python -m filingsage.cli recover-stale --dry-run   # after data loss: rebuild from EDGAR
 docker compose exec worker python -m filingsage.cli recover-stale
 ```
 
 Postgres, Redis, Qdrant and the API listen on `127.0.0.1` only; the dashboard (8501) is reachable from your LAN.
 
-**Tests** (host-side, Python 3.12+):
+**Tests** (host-side, Python 3.12):
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-pytest              # integration tests use testcontainers and need Docker running
-ruff check src tests ui
+make test           # builds .venv from the same lock files as the images; integration tests need Docker running
+make lint
+make lock           # upgrade dependencies, then review the diff and re-run make test && make up
 ```
 
 ---
@@ -220,7 +221,7 @@ Every non-obvious choice here is documented with its reasoning, the alternative 
 - **One SEC budget for every process, as a sliding window** — each worker process had its own 8 req/s limiter, so two together could exceed SEC's 10 req/s. The shared limiter lives in Redis; a per-second counter was rejected because it lets a full budget through on each side of a second boundary — 2 × 8 = 16 requests within a fraction of a second.
 - **A rate limiter that didn't limit anything** — forging `X-Forwarded-For` against the live deployment showed Fly *prepends* rather than replaces, making the limit bypassable by anyone setting a header. `Fly-Client-IP` proved unspoofable under the same test.
 
-📄 **[Full decision log →](docs/decisions.md)** — all 41 entries, including the production incidents and what they cost to learn.
+📄 **[Full decision log →](docs/decisions.md)** — all 43 entries, including the production incidents and what they cost to learn.
 
 ---
 
