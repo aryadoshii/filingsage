@@ -13,12 +13,8 @@ from filingsage_ui.components import (
     render_conversation,
     show_api_error,
 )
+from filingsage_ui.examples import ASK_EXAMPLES
 
-EXAMPLES = [
-    "What are Apple's main competitive risks?",
-    "How did Tesla describe demand in its latest quarter?",
-    "Are there any ongoing legal proceedings at JPMorgan?",
-]
 FORMS = ["All forms", "10-K", "10-Q", "8-K"]
 STATE = "conversation"
 
@@ -86,7 +82,7 @@ with main:
 
     if not st.session_state[STATE]:
         st.pills(
-            "Try asking", EXAMPLES, selection_mode="single", key="example",
+            "Try asking", ASK_EXAMPLES, selection_mode="single", key="example",
             on_change=_queue_example,
         )
 

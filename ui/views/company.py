@@ -20,6 +20,7 @@ from filingsage_ui.components import (
     show_api_error,
     statement_table_html,
 )
+from filingsage_ui.examples import COMPANY_EXAMPLE
 
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
@@ -250,7 +251,7 @@ with ask_tab:
     with st.form(f"ask_{ticker}", clear_on_submit=True, border=False):
         question = st.text_input(
             f"Ask about {company['name']}",
-            placeholder="e.g. What are the biggest risks management describes?",
+            placeholder=f"e.g. {COMPANY_EXAMPLE}",
             max_chars=500,
         )
         submitted = st.form_submit_button("Ask", type="primary", icon=":material/send:")
