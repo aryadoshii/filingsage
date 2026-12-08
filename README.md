@@ -16,7 +16,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Automated scheduled ingestion — Celery beat, every 2h | ✅ Shipped |
 | Full stack on one `docker compose up` — API, worker, scheduler, Postgres, Redis, Qdrant | ✅ Shipped |
 | Bronze → silver → gold medallion pipeline | ✅ Shipped |
-| Section-aware parsing across all three form types | ✅ Shipped |
+| Section-aware parsing across all three form types, with page headers, footers and numbers stripped | ✅ Shipped |
 | Hybrid vector search — BGE-small dense + BM25 sparse, RRF-fused | ✅ Shipped |
 | Cross-encoder reranking, top-40 → top-8 | ✅ Shipped |
 | Cited Q&A — each claim mapped to the chunks supporting it | ✅ Shipped |
@@ -33,13 +33,14 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Financial data-quality notes, `audit-financials` source audit, golden tests on real Apple/JPMorgan/Alphabet filings | ✅ Shipped |
 | Web dashboard — companies overview, ask with highlighted sources, track companies, live pipeline view | ✅ Shipped (Streamlit) |
 | Questions scoped automatically to the company they name | ✅ Shipped |
+| Questions about the latest results search the last 6 months of filings first | ✅ Shipped |
 | One-command start (`make up`) | ✅ Shipped |
 | AI brief per filing + PDF report | 🗺️ Roadmap (next) |
 | Watchlists, login, email alerts | 🗺️ Roadmap |
 | Compare companies; what changed vs. the last filing | 🗺️ Roadmap |
 | Production web frontend (Next.js) | 🗺️ Roadmap |
 
-**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 298 tests.
+**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 358 tests.
 
 ---
 
@@ -189,6 +190,7 @@ Beat re-runs ingestion for the default 10-ticker universe every two hours on its
 curl -s localhost:8000/readyz      # Postgres / Redis / Qdrant: 200 when all answer, 503 naming what's down
 docker compose exec api python -m filingsage.cli reconcile    # re-queue stuck filings now (beat does it every 30 min)
 docker compose exec api python -m filingsage.cli audit-financials GOOGL   # every figure with its XBRL tag and source filing
+docker compose exec worker python -m filingsage.cli rebuild --all --dry-run   # re-derive text and vectors after a parser change
 docker compose exec worker python -m filingsage.cli recover-stale --dry-run   # after data loss: rebuild from EDGAR
 docker compose exec worker python -m filingsage.cli recover-stale
 ```
@@ -218,7 +220,7 @@ Every non-obvious choice here is documented with its reasoning, the alternative 
 - **One SEC budget for every process, as a sliding window** — each worker process had its own 8 req/s limiter, so two together could exceed SEC's 10 req/s. The shared limiter lives in Redis; a per-second counter was rejected because it lets a full budget through on each side of a second boundary — 2 × 8 = 16 requests within a fraction of a second.
 - **A rate limiter that didn't limit anything** — forging `X-Forwarded-For` against the live deployment showed Fly *prepends* rather than replaces, making the limit bypassable by anyone setting a header. `Fly-Client-IP` proved unspoofable under the same test.
 
-📄 **[Full decision log →](docs/decisions.md)** — all 39 entries, including the production incidents and what they cost to learn.
+📄 **[Full decision log →](docs/decisions.md)** — all 41 entries, including the production incidents and what they cost to learn.
 
 ---
 
