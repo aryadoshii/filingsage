@@ -7,6 +7,7 @@ text hash) — failures quarantine the filing and emit filing.parse_failed."
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,9 +17,18 @@ import pyarrow.parquet as pq
 from filingsage.connectors.models import FilingRef
 from filingsage.parsing.boilerplate import StripResult, strip_boilerplate
 from filingsage.parsing.html import html_to_lines
-from filingsage.parsing.sections import Section, split_sections
+from filingsage.parsing.sections import (
+    PRESS_RELEASE_HEADING,
+    PRESS_RELEASE_SECTION,
+    Section,
+    split_sections,
+)
 
 MIN_SECTION_CHARS = 50  # below this, a "section" is a stray heading, not content
+
+# The submission wrapper EDGAR leaves at the top of an exhibit file (type,
+# sequence, file name), which a parser would read as the document's first lines.
+_SGML_WRAPPER_RE = re.compile(r"\A\s*<DOCUMENT>.*?<TEXT>", re.IGNORECASE | re.DOTALL)
 
 _SCHEMA = pa.schema(
     [
@@ -52,6 +62,7 @@ class ParseResult:
     section_count: int
     duplicate_count: int  # sections dropped as exact duplicates of an earlier one
     stripped: dict[str, int]  # page-furniture lines/fragments removed, by kind
+    press_release_chars: int = 0  # 0 = no exhibit, or one with no text in it
 
 
 def _dedupe(sections: list[Section]) -> tuple[list[Section], int]:
@@ -87,20 +98,48 @@ def section_document(
     return cleaned, [s for s in sections if len(s.text) >= MIN_SECTION_CHARS]
 
 
-def parse_to_silver(bronze_path: Path, ref: FilingRef, silver_dir: Path) -> ParseResult:
-    """Parse one bronze document into a silver Parquet file.
+def press_release_section(html: str, company: str = "") -> tuple[StripResult, Section | None]:
+    """An Exhibit 99.1 as one section: the same line extraction and boilerplate
+    stripping as a filing, with table rows kept on one line. None if there is
+    no real text (an exhibit made only of images)."""
+    lines = html_to_lines(_SGML_WRAPPER_RE.sub("", html), join_table_rows=True)
+    cleaned = strip_boilerplate(lines, company=company)
+    text = "\n".join(cleaned.lines)
+    if len(text) < MIN_SECTION_CHARS:
+        return cleaned, None
+    return cleaned, Section(
+        key=PRESS_RELEASE_SECTION, item_no="99.1", heading=PRESS_RELEASE_HEADING, text=text
+    )
+
+
+def _read_bronze(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ParseQuarantineError(f"encoding error reading {path.name}: {exc}") from exc
+
+
+def parse_to_silver(
+    bronze_path: Path, ref: FilingRef, silver_dir: Path, *, exhibit_path: Path | None = None
+) -> ParseResult:
+    """Parse one bronze document, and its press release if it has one, into a
+    silver Parquet file.
 
     Raises ParseQuarantineError (never writes partial output) if:
       - the document can't be decoded as text at all
       - zero recognized sections are found
       - every found section is empty/near-empty after whitespace stripping
     """
-    try:
-        html = bronze_path.read_text(encoding="utf-8", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise ParseQuarantineError(f"encoding error reading {bronze_path.name}: {exc}") from exc
-
-    cleaned, sections = section_document(html, ref.form_type, ref.company)
+    cleaned, sections = section_document(_read_bronze(bronze_path), ref.form_type, ref.company)
+    stripped = dict(cleaned.counts)
+    press_release_chars = 0
+    if exhibit_path is not None:
+        exhibit_cleaned, release = press_release_section(_read_bronze(exhibit_path), ref.company)
+        for kind, count in exhibit_cleaned.counts.items():
+            stripped[kind] = stripped.get(kind, 0) + count
+        if release is not None:
+            sections = [*sections, release]
+            press_release_chars = len(release.text)
 
     if not sections:
         raise ParseQuarantineError(
@@ -140,5 +179,5 @@ def parse_to_silver(bronze_path: Path, ref: FilingRef, silver_dir: Path) -> Pars
 
     return ParseResult(
         silver_path=dest, section_count=len(sections), duplicate_count=duplicate_count,
-        stripped=cleaned.counts,
+        stripped=stripped, press_release_chars=press_release_chars,
     )

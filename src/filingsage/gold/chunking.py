@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from tokenizers import Tokenizer
 
 from filingsage.db.models import Chunk as ChunkRow
-from filingsage.parsing.sections import Section
+from filingsage.parsing.sections import PRESS_RELEASE_SECTION, Section
 
 # Must match the dense embedding model used in the next increment — this is
 # what makes count_tokens() meaningful rather than an arbitrary estimate.
@@ -148,6 +148,43 @@ def _split_by_tokens(text: str, max_tokens: int, overlap_tokens: int) -> list[tu
     return windows
 
 
+def _split_by_lines(text: str, max_tokens: int, overlap_tokens: int) -> list[tuple[str, int]]:
+    """Windows made of whole lines, for press releases, where a line is a table
+    row: a row split in two leaves figures without their label. The overlap is
+    the last whole lines that fit in overlap_tokens.
+
+    Only a line that is by itself over max_tokens is cut, by words as usual —
+    prose, or an exhibit published as slide images with one text blob each.
+    """
+    windows: list[tuple[str, int]] = []
+    current: list[tuple[str, int]] = []
+
+    def emit() -> None:
+        if current:
+            windows.append(("\n".join(line for line, _ in current), sum(n for _, n in current)))
+
+    for line in text.split("\n"):
+        n = count_tokens(line)
+        if n > max_tokens:
+            emit()
+            current = []
+            windows.extend(_split_by_tokens(line, max_tokens, overlap_tokens))
+            continue
+        if current and sum(c for _, c in current) + n > max_tokens:
+            emit()
+            tail: list[tuple[str, int]] = []
+            used = 0
+            for previous, count in reversed(current):
+                if used + count > overlap_tokens or used + count + n > max_tokens:
+                    break
+                tail.insert(0, (previous, count))
+                used += count
+            current = tail
+        current.append((line, n))
+    emit()
+    return windows
+
+
 def chunk_sections(sections: list[Section]) -> list[GoldChunk]:
     """Chunk a filing's sections, in order. Never merges across sections —
     each section is windowed independently, so a chunk boundary is always
@@ -162,9 +199,8 @@ def chunk_sections(sections: list[Section]) -> list[GoldChunk]:
     seen_hashes: set[str] = set()
     seq = 0
     for section in sections:
-        for piece, token_count in _split_by_tokens(
-            section.text, MAX_CHUNK_TOKENS, CHUNK_OVERLAP_TOKENS
-        ):
+        split = _split_by_lines if section.key == PRESS_RELEASE_SECTION else _split_by_tokens
+        for piece, token_count in split(section.text, MAX_CHUNK_TOKENS, CHUNK_OVERLAP_TOKENS):
             text_hash = hashlib.sha256(piece.encode("utf-8")).hexdigest()
             if text_hash in seen_hashes:
                 continue

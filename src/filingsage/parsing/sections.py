@@ -90,6 +90,11 @@ _MID_SENTENCE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# An 8-K's Exhibit 99.1, indexed under its parent filing (decision #44). Not an
+# Item of the form, so split_sections never produces it.
+PRESS_RELEASE_SECTION = "press_release"
+PRESS_RELEASE_HEADING = "Earnings press release (Exhibit 99.1)"
+
 # Key for text kept outside any tracked Item (10-K/10-Q only).
 OTHER_SECTION = "other"
 OTHER_HEADING = "Text outside the filing's Item sections"
