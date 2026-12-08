@@ -177,20 +177,30 @@ def _build_prompt(query: str, results: list[SearchResult]) -> str:
     )
 
 
-def _try_parse(raw: str) -> Answer | None:
+def _try_parse(raw: str | None) -> Answer | None:
+    """The usable answer in a provider's reply, or None for a failed
+    generation: no content, not JSON, the wrong shape, or an empty answer
+    string (valid against the schema, but nothing to show anyone)."""
+    if not raw or not raw.strip():  # both SDKs can return no content at all
+        logger.warning("qa: LLM response was empty")
+        return None
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         logger.warning("qa: LLM response was not valid JSON: %s", exc)
         return None
     try:
-        return Answer.model_validate(data)
+        answer = Answer.model_validate(data)
     except ValidationError as exc:
         logger.warning("qa: LLM JSON didn't match the Answer schema: %s", exc)
         return None
+    if not answer.answer.strip():
+        logger.warning("qa: LLM returned an empty answer string")
+        return None
+    return answer
 
 
-def _call_groq(prompt: str) -> str:
+def _call_groq(prompt: str) -> str | None:
     from groq import Groq  # local import: no SDK cost on any path that never calls an LLM
 
     client = Groq(api_key=get_settings().groq_api_key)
@@ -202,7 +212,7 @@ def _call_groq(prompt: str) -> str:
     return completion.choices[0].message.content
 
 
-def _call_gemini(prompt: str) -> str:
+def _call_gemini(prompt: str) -> str | None:
     from google import genai
     from google.genai import types
 
@@ -218,7 +228,7 @@ def _call_gemini(prompt: str) -> str:
     return response.text
 
 
-def _providers() -> list[tuple[str, Callable[[str], str]]]:
+def _providers() -> list[tuple[str, Callable[[str], str | None]]]:
     """Groq primary, Gemini fallback. A class hierarchy would be overkill
     for a v0 with one retry and one fallback; per-provider budget
     tracking/backoff is future work if this needs to get smarter."""
@@ -226,11 +236,11 @@ def _providers() -> list[tuple[str, Callable[[str], str]]]:
 
 
 def _generate(prompt: str) -> Answer | None:
-    """Try each provider in order; retry once per provider on a parse
-    failure before moving to the next. A provider call that raises
+    """Try each provider in order; retry once per provider on a failed
+    generation (see _try_parse) before moving to the next. A provider call that raises
     (network/auth/rate-limit) is NOT retried — it moves straight to the
     next provider instead. Returns None only if every provider has either
-    failed to respond or never produced parseable output; the caller turns
+    failed to respond or never produced a usable answer; the caller turns
     that into insufficient_evidence, never a crash.
     """
     for name, call_fn in _providers():
@@ -243,7 +253,7 @@ def _generate(prompt: str) -> Answer | None:
             answer = _try_parse(raw)
             if answer is not None:
                 return answer
-            logger.warning("qa: %s produced unparseable output (attempt %d/2)", name, attempt)
+            logger.warning("qa: %s produced no usable answer (attempt %d/2)", name, attempt)
     return None
 
 

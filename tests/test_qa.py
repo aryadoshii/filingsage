@@ -189,6 +189,65 @@ def test_provider_fallback_on_groq_failure(monkeypatch):
 
 
 @pytest.mark.integration
+def _reply(answer: str, **extra) -> str:
+    return json.dumps({"answer": answer, "claims": [], "confidence": "low", **extra})
+
+
+def _fake_providers(monkeypatch, **replies: list[str | None]) -> list[str]:
+    """Replace the provider list with fakes that hand out `replies` in order.
+    Returns the log of which provider was called."""
+    calls: list[str] = []
+
+    def provider(name: str, queue: list[str | None]):
+        def call(prompt: str) -> str | None:
+            calls.append(name)
+            return queue.pop(0)
+
+        return name, call
+
+    monkeypatch.setattr(qa, "_providers", lambda: [provider(n, q) for n, q in replies.items()])
+    monkeypatch.setattr(qa, "search", lambda *a, **k: [_result(1, 0.8)])
+    monkeypatch.setattr(qa, "rerank", lambda query, results, top_k: results)
+    return calls
+
+
+EMPTY_REPLIES = [
+    pytest.param(_reply(""), id="empty-answer"),
+    pytest.param(_reply("  \n\t "), id="whitespace-answer"),
+    pytest.param(_reply("", insufficient_evidence=True), id="empty-and-insufficient"),
+    pytest.param("", id="empty-body"),
+    pytest.param(None, id="no-content"),
+]
+
+
+@pytest.mark.parametrize("empty", EMPTY_REPLIES)
+def test_an_empty_answer_is_retried_on_the_same_provider(monkeypatch, empty):
+    calls = _fake_providers(monkeypatch, first=[empty, _reply("Real answer.")], second=[])
+
+    assert qa.answer_question("Risks?").answer == "Real answer."
+    assert calls == ["first", "first"]
+
+
+@pytest.mark.parametrize("empty", EMPTY_REPLIES)
+def test_two_empty_answers_move_to_the_next_provider(monkeypatch, empty):
+    calls = _fake_providers(monkeypatch, first=[empty, empty], second=[_reply("From fallback.")])
+
+    assert qa.answer_question("Risks?").answer == "From fallback."
+    assert calls == ["first", "first", "second"]
+
+
+def test_if_every_reply_is_empty_the_answer_is_the_honest_fallback(monkeypatch):
+    calls = _fake_providers(
+        monkeypatch, first=[_reply(""), None], second=[_reply(" "), ""]
+    )
+
+    answer = qa.answer_question("Risks?")
+
+    assert calls == ["first", "first", "second", "second"]
+    assert answer.insufficient_evidence is True
+    assert answer.answer.strip() == qa._INSUFFICIENT_EVIDENCE_MESSAGE
+
+
 def test_resolve_citations_round_trips_a_real_chunk_id(monkeypatch):
     """The full round-trip a mocked test can't cover: a chunk_id that
     appears in a real Claim must actually resolve via resolve_citations()'s
