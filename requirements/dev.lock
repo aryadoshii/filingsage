@@ -1,0 +1,11 @@
+# Test and lint tools, on top of api.lock (not in any image)
+# Exact versions of every package, direct and transitive. Used as a pip
+# constraints file. Do not edit by hand: `make lock` rewrites it (decision #43).
+docker==7.2.0
+iniconfig==2.3.1
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.1.1
+ruff==0.15.20
+testcontainers==4.14.2
+wrapt==2.5.2

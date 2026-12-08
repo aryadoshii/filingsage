@@ -8,8 +8,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# requirements.txt names what the dashboard imports; requirements.lock pins the
+# exact version of every package, and the build fails on anything unpinned
+# (decision #43, same arrangement as the backend image).
+COPY requirements.txt requirements.lock ./
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock \
+    && if pip freeze | grep -vxFf requirements.lock; then \
+         echo "^ installed but not pinned in ui/requirements.lock: run make lock"; exit 1; fi
 COPY . .
 
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin app \

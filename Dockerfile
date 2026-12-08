@@ -20,10 +20,18 @@ WORKDIR /app
 # after the first one whose inputs changed, so with src/ copied first (the
 # original order), any code change that triggered a rebuild re-downloaded
 # every model — the first local build spent most of its time on that step.
-# Now the model layer depends only on pyproject.toml.
+# Now the model layer depends only on pyproject.toml and the lock file.
+#
+# pyproject.toml names the direct dependencies; requirements/api.lock pins the
+# exact version of every package, theirs included (decision #43). The second
+# check fails the build if anything was installed that the lock doesn't name:
+# a constraints file alone would let a new dependency float without a word.
 COPY pyproject.toml ./
+COPY requirements/api.lock ./requirements/api.lock
 RUN python -c "import tomllib; print('\\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" > /tmp/requirements.txt \
-    && pip install --no-cache-dir -r /tmp/requirements.txt
+    && pip install --no-cache-dir -r /tmp/requirements.txt -c requirements/api.lock \
+    && if pip freeze | grep -vxFf requirements/api.lock; then \
+         echo "^ installed but not pinned in requirements/api.lock: run make lock"; exit 1; fi
 
 # Bake the FastEmbed models into the image at build time (Technical
 # Decisions #23, Option A) — no runtime download, so neither app has a
