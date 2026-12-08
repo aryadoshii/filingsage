@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
 from qdrant_client import QdrantClient, models
 
 from filingsage.gold.embedding import embed_texts
-from filingsage.gold.retrieval import search
+from filingsage.gold.retrieval import COVER_MAX_CHARS, is_cover_text, search
 from filingsage.gold.vector_store import (
     COLLECTION_NAME,
     DENSE_VECTOR_NAME,
@@ -217,3 +218,43 @@ def test_limit_is_respected():
     results = search("data center revenue update", limit=5, client=client)
 
     assert len(results) <= 5
+
+
+POINTER = ("On October 21, 2026, Tesla released its financial results for the quarter ended "
+           "September 30, 2026. The full text is attached hereto as Exhibit 99.1.")
+EXHIBIT_LIST = ("(d) Exhibits.\n99.1\nTesla, Inc. Third Quarter Update.\n4.2\nForm of 4.100% "
+                "Notes due 2029\nSIGNATURES")
+HEADLINE = ("JPMorganChase reported third quarter net income of $15.3 billion. A copy of the "
+            "earnings release is attached hereto as Exhibit 99.1.")
+
+
+@pytest.mark.parametrize(("form", "section", "text", "cover"), [
+    ("8-K", "results_of_operations", POINTER, True),
+    ("8-K", "financial_statements_exhibits", EXHIBIT_LIST, True),  # coupon rates are not results
+    ("8-K", "results_of_operations", HEADLINE, False),  # states a figure
+    ("8-K", "officer_changes", "The offer letter is filed as Exhibit 10.1.", False),
+    ("8-K", "press_release", "Revenue of $115.8 billion. Exhibit 99.1", False),
+    ("8-K", "financial_statements_exhibits", EXHIBIT_LIST * 30, False),  # too long to be a list
+    ("10-K", "financial_statements_exhibits", EXHIBIT_LIST, False),
+    ("10-Q", "results_of_operations", POINTER, False),
+], ids=["pointer", "list", "headline", "other-item", "release", "long", "10-K", "10-Q"])
+def test_which_passages_count_as_8k_cover_text(form, section, text, cover):
+    assert len(EXHIBIT_LIST * 30) >= COVER_MAX_CHARS > len(EXHIBIT_LIST)
+    assert is_cover_text(form, section, text) is cover
+
+
+def test_search_drops_8k_cover_text_and_keeps_the_same_words_in_a_10q():
+    client = QdrantClient(":memory:")
+    base = {"ticker": "TSLA", "filed_at": date(2026, 10, 21)}
+    _seed(client, [
+        {**base, "chunk_id": 1, "form_type": "8-K", "section": "results_of_operations",
+         "accession_number": "a", "text": POINTER},
+        {**base, "chunk_id": 2, "form_type": "8-K", "section": "press_release",
+         "accession_number": "a", "text": "Total revenues 28,095 24,901 28,046"},
+        {**base, "chunk_id": 3, "form_type": "10-Q", "section": "results_of_operations",
+         "accession_number": "b", "text": POINTER},
+    ])
+
+    found = {r.chunk_id for r in search("financial results for the quarter", client=client)}
+
+    assert found == {2, 3}
