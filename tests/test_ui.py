@@ -333,3 +333,13 @@ def test_the_searched_label_says_what_an_answer_came_from():
         "Searched all companies' filings filed since 1 Jan 2025"
     )
     assert fmt.searched_label({}) == "Searched all companies' filings"
+
+
+def test_a_missing_model_reply_is_not_shown_as_missing_evidence():
+    from filingsage.gold.qa import _MODEL_UNAVAILABLE_MESSAGE
+
+    assert fmt.MODEL_UNAVAILABLE_MESSAGE == _MODEL_UNAVAILABLE_MESSAGE
+    assert fmt.model_unavailable({"answer_status": "model_unavailable", "claims": []}) is True
+    assert fmt.model_unavailable({"answer_status": "insufficient_evidence", "claims": []}) is False
+    assert fmt.model_unavailable({"answer_status": "answered", "claims": []}) is False
+    assert fmt.model_unavailable({"answer": "from an API that predates the field"}) is False

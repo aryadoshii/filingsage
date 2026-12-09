@@ -9,7 +9,11 @@ either provider to prove it.
 from __future__ import annotations
 
 import json
+import sys
+import threading
+import time
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
@@ -138,7 +142,7 @@ def test_rerank_is_called_and_determines_what_reaches_the_llm_prompt(monkeypatch
     assert answer.claims[0].chunk_ids == [2]
 
 
-def test_malformed_json_retries_then_falls_through_to_insufficient_evidence(monkeypatch):
+def test_malformed_json_retries_then_falls_through_to_model_unavailable(monkeypatch):
     monkeypatch.setattr(qa, "search", lambda *a, **k: [_result(1, 0.8)])
     calls = {"groq": 0, "gemini": 0}
 
@@ -155,7 +159,8 @@ def test_malformed_json_retries_then_falls_through_to_insufficient_evidence(monk
 
     answer = qa.answer_question("What are the risks?")
 
-    assert answer.insufficient_evidence is True
+    # Nothing usable came back, so nothing is known about the evidence.
+    assert answer.answer_status == "model_unavailable"
     assert calls["groq"] == 2  # one retry, same provider
     assert calls["gemini"] == 2  # falls through to gemini, retried there too
 
@@ -244,8 +249,8 @@ def test_if_every_reply_is_empty_the_answer_is_the_honest_fallback(monkeypatch):
     answer = qa.answer_question("Risks?")
 
     assert calls == ["first", "first", "second", "second"]
-    assert answer.insufficient_evidence is True
-    assert answer.answer.strip() == qa._INSUFFICIENT_EVIDENCE_MESSAGE
+    assert answer.answer_status == "model_unavailable"
+    assert answer.answer == qa._MODEL_UNAVAILABLE_MESSAGE
 
 
 def test_resolve_citations_round_trips_a_real_chunk_id(monkeypatch):
@@ -364,3 +369,141 @@ def test_an_explicit_date_filter_is_never_overridden(monkeypatch):
         monkeypatch, lambda since: [], since=asked, prefer_since=_RECENT
     )
     assert calls == [asked] and used == [asked]
+
+
+# --- model calls: time limit, status, no hanging -------------------------------
+
+CAP = 0.2  # seconds; the real default is 30
+
+
+@pytest.fixture
+def release():
+    """Lets a fake slow provider finish after the test, so no thread outlives it."""
+    event = threading.Event()
+    yield event
+    event.set()
+
+
+def _timed_providers(monkeypatch, release, **kinds: str) -> list[str]:
+    """Fake providers by kind: "slow" never replies within the cap, "failing"
+    raises, "good" answers. Returns the log of calls. No network."""
+    calls: list[str] = []
+
+    def provider(name: str, kind: str):
+        def call(prompt: str) -> str | None:
+            calls.append(name)
+            if kind == "slow":
+                release.wait(10)
+                return _reply("Far too late.")
+            if kind == "failing":
+                raise ConnectionError("simulated outage")
+            return _reply(f"From {name}.")
+
+        return name, call
+
+    monkeypatch.setattr(qa, "_providers", lambda: [provider(n, k) for n, k in kinds.items()])
+    monkeypatch.setattr(qa, "_llm_timeout", lambda: CAP)
+    monkeypatch.setattr(qa, "search", lambda *a, **k: [_result(1, 0.8)])
+    monkeypatch.setattr(qa, "rerank", lambda query, results, top_k: results)
+    return calls
+
+
+def test_a_slow_provider_is_abandoned_for_the_next_one(monkeypatch, release):
+    calls = _timed_providers(monkeypatch, release, first="slow", second="good")
+
+    started = time.monotonic()
+    answer = qa.answer_question("Risks?")
+
+    assert time.monotonic() - started < CAP + 2  # waited about the cap, not for the slow call
+    assert calls == ["first", "second"]  # a timeout is not retried on the same provider
+    assert answer.answer == "From second."
+    assert answer.answer_status == "answered"
+
+
+def test_if_every_provider_is_slow_the_answer_is_model_unavailable_in_bounded_time(
+    monkeypatch, release
+):
+    calls = _timed_providers(monkeypatch, release, first="slow", second="slow")
+
+    started = time.monotonic()
+    answer = qa.answer_question("Risks?")
+
+    assert time.monotonic() - started < 2 * CAP + 2  # one cap per provider, then it stops
+    assert calls == ["first", "second"]
+    assert answer.answer_status == "model_unavailable"
+    assert answer.answer == qa._MODEL_UNAVAILABLE_MESSAGE
+    assert answer.claims == [] and answer.insufficient_evidence is False
+
+
+@pytest.mark.parametrize("kinds", [
+    pytest.param({"first": "failing", "second": "failing"}, id="both-fail"),
+    pytest.param({"first": "failing", "second": "slow"}, id="fail-then-slow"),
+    pytest.param({"first": "slow", "second": "failing"}, id="slow-then-fail"),
+])
+def test_errors_and_timeouts_end_in_model_unavailable(monkeypatch, release, kinds):
+    _timed_providers(monkeypatch, release, **kinds)
+
+    assert qa.answer_question("Risks?").answer_status == "model_unavailable"
+
+
+def test_a_failing_provider_falls_through_to_a_good_one(monkeypatch, release):
+    calls = _timed_providers(monkeypatch, release, first="failing", second="good")
+
+    answer = qa.answer_question("Risks?")
+
+    assert calls == ["first", "second"]
+    assert (answer.answer, answer.answer_status) == ("From second.", "answered")
+
+
+def test_the_status_tells_missing_evidence_from_a_missing_model(monkeypatch):
+    monkeypatch.setattr(qa, "search", lambda *a, **k: [])
+    assert qa.answer_question("Risks?").answer_status == "insufficient_evidence"
+
+    claim = {"text": "x", "chunk_ids": [1]}
+    _fake_providers(monkeypatch, first=[_reply("Part of it.", claims=[claim],
+                                               insufficient_evidence=True)])
+    partial = qa.answer_question("Risks?")
+    assert (partial.answer_status, len(partial.claims)) == ("insufficient_evidence", 1)
+
+    _fake_providers(monkeypatch, first=[_reply("Fine.", claims=[claim])])
+    assert qa.answer_question("Risks?").answer_status == "answered"
+
+
+def test_the_status_is_not_part_of_what_the_model_is_asked_to_fill():
+    assert "answer_status" not in qa.ModelAnswer.model_fields
+    assert "answer_status" in qa.Answer.model_fields
+
+
+def test_the_cap_is_a_setting_with_a_default_of_30_seconds():
+    from filingsage.config import Settings
+
+    assert Settings(_env_file=None, llm_timeout_seconds=7).llm_timeout_seconds == 7
+    assert Settings(_env_file=None).llm_timeout_seconds == 30.0
+
+
+def test_both_sdks_are_given_the_same_time_limit(monkeypatch):
+    monkeypatch.setattr(qa, "_llm_timeout", lambda: 12.0)
+    seen: dict = {}
+
+    class FakeGroq:
+        def __init__(self, **kwargs):
+            seen["groq"] = kwargs
+            reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="x"))])
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **k: reply))
+
+    class FakeGemini:
+        def __init__(self, **kwargs):
+            def generate_content(**k):
+                seen["gemini"] = k["config"].http_options.timeout
+                return SimpleNamespace(text="x")
+
+            self.models = SimpleNamespace(generate_content=generate_content)
+
+    monkeypatch.setitem(sys.modules, "groq", SimpleNamespace(Groq=FakeGroq))
+    monkeypatch.setattr("google.genai.Client", FakeGemini)
+
+    qa._call_groq("p")
+    qa._call_gemini("p")
+
+    assert seen["groq"]["timeout"] == 12.0
+    assert seen["gemini"] == 12_000  # the Gemini SDK counts in milliseconds

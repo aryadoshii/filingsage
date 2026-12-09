@@ -50,11 +50,27 @@ def test_valid_request_returns_200_with_answer_shape(monkeypatch):
         "claims": [{"text": "Price competition pressures margins.", "chunk_ids": [1, 2]}],
         "confidence": "high",
         "insufficient_evidence": False,
+        "answer_status": "answered",
         "scope_ticker": "AAPL",
         "scope_source": "filter",
         "scope_since": None,
         "scope_recency": None,
     }
+
+
+def test_a_missing_model_reply_is_a_200_with_its_own_status(monkeypatch):
+    unavailable = Answer(
+        answer="The answer service is busy right now.", confidence="low",
+        answer_status="model_unavailable",
+    )
+    monkeypatch.setattr(main, "answer_question", lambda *a, **k: unavailable)
+
+    resp = client.post("/qa", json={"question": "What are Apple's risks?"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["answer_status"] == "model_unavailable"
+    assert body["claims"] == [] and body["insufficient_evidence"] is False
 
 
 def test_empty_question_returns_422():

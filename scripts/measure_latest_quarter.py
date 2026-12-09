@@ -10,10 +10,10 @@ window first, then rerank every candidate. "Holds the figure" means the
 passage's text contains that quarter's revenue as written below — a fixed,
 checkable test, not a relevance judgement. No score is tuned here.
 
-An answer that is the canned "not enough information" text, although search
-found candidates, means no language model replied (rate limit, outage). That is
-counted as "no model reply", never as the filings lacking the answer. Which
-provider replied is only visible in the API's log.
+An answer whose answer_status is "model_unavailable" means no language model
+replied (rate limit, outage, timeout). That is counted as "no model reply",
+never as the filings lacking the answer. Which provider replied is only
+visible in the API's log.
 
 The expected figures are the quarter of each company's newest earnings release
 when this was written (December 2026), checked against XBRL where a 10-Q for
@@ -36,7 +36,7 @@ from sqlalchemy import select
 
 from filingsage.db.models import Company
 from filingsage.db.session import session_scope
-from filingsage.gold.qa import _INSUFFICIENT_EVIDENCE_MESSAGE, LLM_CONTEXT_TOP_N
+from filingsage.gold.qa import LLM_CONTEXT_TOP_N
 from filingsage.gold.recency import recent_since
 from filingsage.gold.rerank import rerank
 from filingsage.gold.retrieval import search
@@ -106,7 +106,7 @@ def ask(question: str) -> tuple[str, str, str]:
         answer = _get(f"{API}/qa", {"question": question})
     except (TimeoutError, urllib.error.URLError) as exc:
         return "no model reply", f"request failed: {exc}", ""
-    if answer["answer"] == _INSUFFICIENT_EVIDENCE_MESSAGE:
+    if answer.get("answer_status") == "model_unavailable":
         return "no model reply", answer["answer"], ""
     ids = sorted({cid for claim in answer["claims"] for cid in claim["chunk_ids"]})
     if not ids:

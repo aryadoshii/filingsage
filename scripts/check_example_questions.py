@@ -30,16 +30,13 @@ def questions(company_ticker: str) -> list[tuple[str, str | None]]:
     return [*((q, None) for q in ASK_EXAMPLES), (COMPANY_EXAMPLE, company_ticker)]
 
 
-# What /qa says when retrieval found nothing OR no language model replied
-# (rate limit, outage). Search always finds candidates for these questions, so
-# here it means no reply — not that the filings lack the answer. A test keeps
-# this equal to gold/qa.py's text.
-NO_ANSWER_TEXT = "I don't have enough information in the filings I've indexed to answer this."
-
-
 def verdict(answer: dict) -> str:
+    # answer_status says apart "no language model replied" (rate limit, outage,
+    # timeout) from "the filings don't cover it".
+    if answer.get("answer_status") == "model_unavailable":
+        return "no model reply"
     if not answer["claims"]:
-        return "no model reply" if answer["answer"] == NO_ANSWER_TEXT else "insufficient"
+        return "insufficient"
     return "partial" if answer["insufficient_evidence"] else "answered"
 
 

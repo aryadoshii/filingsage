@@ -9,6 +9,20 @@ import re
 from datetime import UTC, date, datetime
 
 # Parser section keys (parsing/sections.py) -> what a reader calls them.
+# Shown instead of an answer when no language model replied (the API's
+# answer_status). The UI is its own image and can't import the API's text; a
+# test keeps the two equal.
+MODEL_UNAVAILABLE_MESSAGE = (
+    "The answer service is busy right now. Your question was not lost; try again in a minute."
+)
+
+
+def model_unavailable(answer: dict) -> bool:
+    """Did no language model reply? Distinct from "the filings don't cover it",
+    which has its own message. An older API without answer_status gives False."""
+    return answer.get("answer_status") == "model_unavailable"
+
+
 SECTION_LABELS: dict[str, str] = {
     "business": "Business",
     "risk_factors": "Risk factors",

@@ -60,17 +60,17 @@ def test_checker_tells_answered_partial_and_insufficient_apart():
 
     assert verdict({"claims": [claim], "insufficient_evidence": False}) == "answered"
     assert verdict({"claims": [claim], "insufficient_evidence": True}) == "partial"
-    assert verdict({"claims": [], "insufficient_evidence": False, "answer": "n/a"}) == "insufficient"
-    assert verdict({"claims": [], "insufficient_evidence": True, "answer": "n/a"}) == "insufficient"
+    assert verdict({"claims": [], "insufficient_evidence": False}) == "insufficient"
+    assert verdict({"claims": [], "insufficient_evidence": True}) == "insufficient"
 
 
 def test_checker_does_not_mistake_a_missing_model_reply_for_missing_evidence():
-    from filingsage.gold.qa import _INSUFFICIENT_EVIDENCE_MESSAGE
-
     checker = _checker()
-    assert checker.NO_ANSWER_TEXT == _INSUFFICIENT_EVIDENCE_MESSAGE
-    canned = {"claims": [], "insufficient_evidence": True, "answer": checker.NO_ANSWER_TEXT}
-    assert checker.verdict(canned) == "no model reply"
+    unavailable = {"claims": [], "insufficient_evidence": False, "answer_status": "model_unavailable"}
+    no_evidence = {"claims": [], "insufficient_evidence": True, "answer_status": "insufficient_evidence"}
+
+    assert checker.verdict(unavailable) == "no model reply"
+    assert checker.verdict(no_evidence) == "insufficient"
 
 
 def test_checker_waits_out_the_rate_limit_instead_of_reporting_a_failure(monkeypatch):

@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # other from working.
     groq_api_key: str = ""
     gemini_api_key: str = ""
+    # Longest one language-model call may take before /qa gives up on that
+    # provider and tries the next (decision #46). A safety cap, not a measured
+    # figure: it only has to be longer than a healthy answer and short enough
+    # that a hung provider can't hold a request.
+    llm_timeout_seconds: float = 30.0
 
     # Scheduled ingestion (Celery beat, Technical Decisions #31): how many of
     # each ticker's most recent filings a scheduled run considers. EDGAR's

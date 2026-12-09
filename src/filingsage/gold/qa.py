@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -74,6 +75,14 @@ SCORE_FLOOR = 0.1
 _INSUFFICIENT_EVIDENCE_MESSAGE = (
     "I don't have enough information in the filings I've indexed to answer this."
 )
+_MODEL_UNAVAILABLE_MESSAGE = (
+    "The answer service is busy right now. Your question was not lost; try again in a minute."
+)
+
+# Why an Answer says what it says. "model_unavailable" means no language model
+# gave a usable reply (timeout, outage, rate limit, unusable output), which
+# says nothing about whether the filings hold the answer.
+AnswerStatus = Literal["answered", "insufficient_evidence", "model_unavailable"]
 
 
 class Claim(BaseModel):
@@ -81,11 +90,21 @@ class Claim(BaseModel):
     chunk_ids: list[int]
 
 
-class Answer(BaseModel):
+class ModelAnswer(BaseModel):
+    """What the language model is asked to fill in — and nothing more, because
+    this class is also the JSON schema sent to Gemini."""
+
     answer: str
     claims: list[Claim] = Field(default_factory=list)
     confidence: Literal["high", "medium", "low"]
     insufficient_evidence: bool = False
+
+
+class Answer(ModelAnswer):
+    """The model's answer plus the one fact only this module knows: whether
+    there was a model reply at all."""
+
+    answer_status: AnswerStatus = "answered"
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +171,17 @@ def _insufficient_evidence() -> Answer:
         claims=[],
         confidence="low",
         insufficient_evidence=True,
+        answer_status="insufficient_evidence",
+    )
+
+
+def _model_unavailable() -> Answer:
+    return Answer(
+        answer=_MODEL_UNAVAILABLE_MESSAGE,
+        claims=[],
+        confidence="low",
+        insufficient_evidence=False,
+        answer_status="model_unavailable",
     )
 
 
@@ -177,7 +207,7 @@ def _build_prompt(query: str, results: list[SearchResult]) -> str:
     )
 
 
-def _try_parse(raw: str | None) -> Answer | None:
+def _try_parse(raw: str | None) -> ModelAnswer | None:
     """The usable answer in a provider's reply, or None for a failed
     generation: no content, not JSON, the wrong shape, or an empty answer
     string (valid against the schema, but nothing to show anyone)."""
@@ -190,7 +220,7 @@ def _try_parse(raw: str | None) -> Answer | None:
         logger.warning("qa: LLM response was not valid JSON: %s", exc)
         return None
     try:
-        answer = Answer.model_validate(data)
+        answer = ModelAnswer.model_validate(data)
     except ValidationError as exc:
         logger.warning("qa: LLM JSON didn't match the Answer schema: %s", exc)
         return None
@@ -200,10 +230,16 @@ def _try_parse(raw: str | None) -> Answer | None:
     return answer
 
 
+def _llm_timeout() -> float:
+    return get_settings().llm_timeout_seconds
+
+
 def _call_groq(prompt: str) -> str | None:
     from groq import Groq  # local import: no SDK cost on any path that never calls an LLM
 
-    client = Groq(api_key=get_settings().groq_api_key)
+    # The SDK's own timeout limits each network phase; the wall-clock cap in
+    # _call_with_deadline is what bounds the whole call.
+    client = Groq(api_key=get_settings().groq_api_key, timeout=_llm_timeout())
     completion = client.chat.completions.create(
         model=GROQ_MODEL,
         messages=[{"role": "user", "content": prompt}],
@@ -222,7 +258,8 @@ def _call_gemini(prompt: str) -> str | None:
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=Answer,
+            response_schema=ModelAnswer,
+            http_options=types.HttpOptions(timeout=int(_llm_timeout() * 1000)),  # milliseconds
         ),
     )
     return response.text
@@ -235,18 +272,50 @@ def _providers() -> list[tuple[str, Callable[[str], str | None]]]:
     return [("groq", _call_groq), ("gemini", _call_gemini)]
 
 
-def _generate(prompt: str) -> Answer | None:
-    """Try each provider in order; retry once per provider on a failed
-    generation (see _try_parse) before moving to the next. A provider call that raises
-    (network/auth/rate-limit) is NOT retried — it moves straight to the
-    next provider instead. Returns None only if every provider has either
-    failed to respond or never produced a usable answer; the caller turns
-    that into insufficient_evidence, never a crash.
+def _call_with_deadline(
+    call_fn: Callable[[str], str | None], prompt: str, seconds: float
+) -> str | None:
+    """Run one provider call, giving up on it after `seconds` of wall-clock
+    time. Raises TimeoutError then, or whatever the call itself raised.
+
+    The call runs on a daemon thread that is simply left behind when it
+    overruns: Python can't kill a thread, but the SDK's own timeout (set to the
+    same value) ends it soon after, and a daemon never keeps the process
+    alive. What matters is that the request stops waiting.
     """
+    outcome: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            outcome["reply"] = call_fn(prompt)
+        except BaseException as exc:  # noqa: BLE001 — handed to the waiting thread
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True, name="llm-call")
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise TimeoutError(f"no reply within {seconds:g}s")
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    return outcome.get("reply")  # type: ignore[return-value]
+
+
+def _generate(prompt: str) -> ModelAnswer | None:
+    """Try each provider in order; retry once per provider on a failed
+    generation (see _try_parse) before moving to the next. A provider call that
+    raises or times out (network/auth/rate-limit/no reply within the cap) is
+    NOT retried — it moves straight to the next provider instead, so a hung
+    provider costs at most one cap, and two providers two. Returns None only if
+    every provider has either failed to respond or never produced a usable
+    answer; the caller turns that into a model_unavailable answer, never a
+    crash and never a wait without end.
+    """
+    timeout = _llm_timeout()
     for name, call_fn in _providers():
         for attempt in (1, 2):
             try:
-                raw = call_fn(prompt)
+                raw = _call_with_deadline(call_fn, prompt, timeout)
             except Exception as exc:  # noqa: BLE001 — any provider failure falls through to the next provider
                 logger.warning("qa: %s call failed: %s", name, exc)
                 break
@@ -276,8 +345,8 @@ def answer_question(
     if that doesn't pass the gate, one retry searches without it. Ignored when
     the asker set `since`. `on_searched` is told which date restriction the
     results actually came from, so a caller can say what was searched. It's a
-    callback rather than a field on Answer because Answer is also the JSON
-    schema the LLM is asked to fill.
+    callback rather than a field on Answer because what was searched is the
+    API's concern, not part of the answer.
     """
     results: list[SearchResult] = []
     searched_since = since
@@ -298,7 +367,7 @@ def answer_question(
 
     raw_answer = _generate(_build_prompt(query, context_results))
     if raw_answer is None:
-        return _insufficient_evidence()
+        return _model_unavailable()
 
     # Never trust a citation to a chunk_id the model wasn't shown: drop
     # hallucinated ids from each claim, and drop any claim left with none
@@ -314,4 +383,5 @@ def answer_question(
         claims=filtered_claims,
         confidence=raw_answer.confidence,
         insufficient_evidence=raw_answer.insufficient_evidence,
+        answer_status="insufficient_evidence" if raw_answer.insufficient_evidence else "answered",
     )

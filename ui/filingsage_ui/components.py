@@ -194,6 +194,11 @@ def signed_change_html(value: float | None, suffix: str = "") -> str:
 
 
 def render_answer(answer: dict, citations: list[dict]) -> None:
+    if fmt.model_unavailable(answer):
+        # Not "the filings don't cover this": no model read them for this question.
+        st.info(fmt.MODEL_UNAVAILABLE_MESSAGE, icon=":material/hourglass_top:")
+        return
+
     st.html(f'<div class="fs-answer">{html.escape(answer["answer"])}</div>')
 
     claims = answer.get("claims") or []
