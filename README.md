@@ -41,7 +41,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Compare companies; what changed vs. the last filing | 🗺️ Roadmap |
 | Production web frontend (Next.js) | 🗺️ Roadmap |
 
-**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 444 tests.
+**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 456 tests.
 
 ---
 
@@ -67,11 +67,12 @@ curl -X POST https://filingsage-api.fly.dev/qa \
     }
   ],
   "confidence": "high",
-  "insufficient_evidence": false
+  "insufficient_evidence": false,
+  "answer_status": "answered"
 }
 ```
 
-Every `chunk_id` resolves back to a specific filing, form type, filing date, and section. Ask it something the corpus can't support and it returns `insufficient_evidence: true` — without calling an LLM at all.
+Every `chunk_id` resolves back to a specific filing, form type, filing date, and section. Ask it something the corpus can't support and it returns `insufficient_evidence: true` — without calling an LLM at all. `answer_status` is `answered`, `insufficient_evidence`, or `model_unavailable` (no language model replied within `LLM_TIMEOUT_SECONDS`, default 30; the filings were not judged either way).
 
 > **Note on the live demo:** the deployment is real and was verified end-to-end in production. The hosted API is currently paused to avoid running costs on a personal project; the same code runs fully on localhost (below), with Postgres, Redis and Qdrant as local containers instead of managed services.
 
@@ -224,7 +225,7 @@ Every non-obvious choice here is documented with its reasoning, the alternative 
 - **One SEC budget for every process, as a sliding window** — each worker process had its own 8 req/s limiter, so two together could exceed SEC's 10 req/s. The shared limiter lives in Redis; a per-second counter was rejected because it lets a full budget through on each side of a second boundary — 2 × 8 = 16 requests within a fraction of a second.
 - **A rate limiter that didn't limit anything** — forging `X-Forwarded-For` against the live deployment showed Fly *prepends* rather than replaces, making the limit bypassable by anyone setting a header. `Fly-Client-IP` proved unspoofable under the same test.
 
-📄 **[Full decision log →](docs/decisions.md)** — all 45 entries, including the production incidents and what they cost to learn.
+📄 **[Full decision log →](docs/decisions.md)** — all 46 entries, including the production incidents and what they cost to learn.
 
 ---
 
