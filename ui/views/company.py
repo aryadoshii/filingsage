@@ -10,10 +10,13 @@ import streamlit as st
 from filingsage_ui import format as fmt
 from filingsage_ui.api import ApiError
 from filingsage_ui.components import (
-    ask_and_store,
+    ask_live,
     bar_chart,
     cached_companies,
-    client,
+    cached_company,
+    cached_company_events,
+    cached_company_filings,
+    cached_financials,
     margin_chart,
     masthead,
     render_conversation,
@@ -25,31 +28,46 @@ from filingsage_ui.examples import COMPANY_EXAMPLE
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 try:
-    companies = cached_companies()
+    with st.spinner("Loading companies…"):
+        companies = cached_companies()
 except ApiError as err:
     show_api_error(err)
     st.stop()
 if not companies:
     st.info("No companies tracked yet. Add one on the Filings page.", icon=":material/inbox:")
+    st.page_link("views/filings.py", label="Track a company", icon=":material/add:")
     st.stop()
 
 tickers = [c["ticker"] for c in companies]
-requested = fmt.normalize_ticker(st.query_params.get("ticker", "")) or tickers[0]
+names = {c["ticker"]: c["name"] for c in companies}
+# The link's ?ticker=, else the company last viewed in this session (the top
+# bar's "Company" tab has no ticker), else the first one.
+requested = (
+    fmt.normalize_ticker(st.query_params.get("ticker", ""))
+    or st.session_state.get("last_company")
+    or tickers[0]
+)
 if requested not in tickers:
     st.warning(f"{requested} isn't tracked yet. Showing {tickers[0]} instead.")
     requested = tickers[0]
 
-picked = st.selectbox(
-    "Company", tickers, index=tickers.index(requested),
-    format_func=lambda t: f"{t}  {next(c['name'] for c in companies if c['ticker'] == t)}",
-    label_visibility="collapsed",
+# One slim row: a way back, and a compact switcher (not a full-width picker).
+back, switch = st.columns([3, 2], vertical_alignment="center")
+back.page_link("views/companies.py", label="All companies", icon=":material/arrow_back:")
+labels = {fmt.company_label(t, names[t]): t for t in tickers}
+current = fmt.company_label(requested, names[requested])
+picked_label = switch.selectbox(
+    "Switch company", list(labels), index=list(labels).index(current),
+    label_visibility="collapsed", key=f"switch_{requested}",
 )
-if picked != st.query_params.get("ticker"):
-    st.query_params["ticker"] = picked
-ticker = picked
+ticker = labels[picked_label]
+st.session_state["last_company"] = ticker
+if ticker != st.query_params.get("ticker"):
+    st.query_params["ticker"] = ticker
 
 try:
-    company = client().company(ticker)
+    with st.spinner(f"Loading {ticker}…"):
+        company = cached_company(ticker)
 except ApiError as err:
     show_api_error(err)
     st.stop()
@@ -63,15 +81,19 @@ if company["fiscal_year_end"]:
     facts.append(("Fiscal year ends", MONTHS[int(company["fiscal_year_end"][:2]) - 1]))
 facts.append(("Filings read", f"{company['embedded']} of {company['filings']}"))
 facts.append(("Latest filing", fmt.format_date(company["latest_filed_at"])))
-masthead(company["name"], eyebrow=company["ticker"], facts=facts)
+masthead(fmt.display_name(company["name"]), eyebrow=fmt.display_ticker(company["ticker"]), facts=facts)
 
 # --- key numbers -----------------------------------------------------------------
 stats = {s["key"]: s for s in company["key_stats"]}
+# One Quarterly / Annual choice drives the charts and the statement table.
+period_choice = st.session_state.get("period_choice", "Quarterly")
+period = "annual" if period_choice == "Annual" else "quarter"
 try:
-    quarterly = client().financials(ticker, period="quarter", limit=8)["columns"]
+    statement = cached_financials(ticker, period, 8 if period == "quarter" else 5)
 except ApiError as err:
     show_api_error(err)
-    quarterly = []
+    statement = {"columns": [], "data_notes": []}
+columns = statement["columns"]
 
 
 if all(s["value"] is None for s in stats.values()):
@@ -97,13 +119,20 @@ else:
          f"Cash and equivalents as of {fmt.format_date(stats['cash']['as_of'])}."),
     ]
     growth = stats["revenue_growth_yoy"]["value"]
-    for i, (col, (label, value, help_text)) in enumerate(zip(st.columns(6), tiles, strict=True)):
-        col.metric(
-            label, value, help=help_text, border=True, height=128,
-            # ASCII sign on purpose: Streamlit reads a leading "-" to pick the
-            # arrow direction and colour (fmt.pct uses a typographic minus).
-            delta=f"{growth * 100:+.1f}% y/y" if i == 0 and growth is not None else None,
-        )
+    with st.container(key="tiles"):  # keyed so narrow screens can show two per row (CSS)
+        for i, (col, (label, value, help_text)) in enumerate(zip(st.columns(6), tiles, strict=True)):
+            col.metric(
+                label, value, help=help_text, border=True, height=128,
+                # ASCII sign on purpose: Streamlit reads a leading "-" to pick the
+                # arrow direction and colour (fmt.pct uses a typographic minus).
+                delta=f"{growth * 100:+.1f}% y/y" if i == 0 and growth is not None else None,
+            )
+
+period_choice = st.segmented_control(
+    "Period", ["Quarterly", "Annual"], default="Quarterly", key="period_choice",
+    help="Applies to the charts and the financial statement.",
+)
+per = "year" if period == "annual" else "quarter"
 
 overview, financials_tab, events_tab, filings_tab, ask_tab = st.tabs(
     ["Overview", "Financials", "Events", "Filings", "Ask"]
@@ -115,40 +144,40 @@ DERIVED_NOTE = (
 )
 
 with overview:
-    if quarterly:
+    if columns:
         a, b = st.columns(2, gap="large")
         with a:
-            st.subheader("Revenue by quarter", anchor=False)
-            chart = bar_chart(quarterly, "revenue", "quarter")
+            st.subheader(f"Revenue by {per}", anchor=False)
+            chart = bar_chart(columns, "revenue", period)
             if chart:
                 st.altair_chart(chart, width="stretch")
             else:
                 st.caption("Not reported.")
         with b:
-            st.subheader("Net income by quarter", anchor=False)
-            chart = bar_chart(quarterly, "net_income", "quarter")
+            st.subheader(f"Net income by {per}", anchor=False)
+            chart = bar_chart(columns, "net_income", period)
             if chart:
                 st.altair_chart(chart, width="stretch")
             else:
                 st.caption("Not reported.")
-        if any(c["derived"] for c in quarterly):
+        if any(c["derived"] for c in columns):
             st.caption(DERIVED_NOTE)
         st.subheader("Margins", anchor=False)
-        chart = margin_chart(quarterly, "quarter")
+        chart = margin_chart(columns, period)
         if chart:
             st.altair_chart(chart, width="stretch")
         else:
             st.caption("This company doesn't report the lines needed for margins.")
     else:
-        st.caption("No quarterly financials yet.")
+        st.caption("No financials yet for this company.")
 
     st.subheader("Recent events", anchor=False)
     try:
-        events = client().company_events(ticker, limit=6)
+        events = cached_company_events(ticker, 60)[:6]
     except ApiError as err:
         show_api_error(err)
         events = []
-    for e in events[:6]:
+    for e in events:
         flag = '<span class="fs-flag">Worth a look</span>' if e["notable"] else ""
         st.html(
             f'<div class="fs-event"><div class="d">{fmt.format_date(e["filed_at"])}</div>'
@@ -158,16 +187,6 @@ with overview:
         st.caption("No 8-K filings yet.")
 
 with financials_tab:
-    period_choice = st.segmented_control(
-        "Period", ["Quarterly", "Annual"], default="Quarterly", key="fin_period"
-    )
-    period = "annual" if period_choice == "Annual" else "quarter"
-    try:
-        statement = client().financials(ticker, period=period, limit=8 if period == "quarter" else 5)
-    except ApiError as err:
-        show_api_error(err)
-        statement = {"columns": []}
-    columns = statement["columns"]
     if columns:
         st.html(statement_table_html(columns, period))
         if any(c["derived"] for c in columns):
@@ -175,7 +194,7 @@ with financials_tab:
         st.download_button(
             "Download as CSV", fmt.statement_csv(columns, period),
             file_name=f"{ticker}_{period}_financials.csv", mime="text/csv",
-            icon=":material/download:",
+            icon=":material/download:", on_click="ignore",
         )
         st.caption(
             "From the company's XBRL financial data filed with the SEC. Columns are "
@@ -202,7 +221,7 @@ with events_tab:
         "items it declares. Flagged events are ones investors usually look at closely."
     )
     try:
-        all_events = client().company_events(ticker, limit=60)
+        all_events = cached_company_events(ticker, 60)
     except ApiError as err:
         show_api_error(err)
         all_events = []
@@ -220,7 +239,7 @@ with events_tab:
 
 with filings_tab:
     try:
-        rows = client().filings(ticker=ticker, limit=200)
+        rows = cached_company_filings(ticker, 200)
     except ApiError as err:
         show_api_error(err)
         rows = []
@@ -249,13 +268,14 @@ with ask_tab:
     state_key = f"company_conversation_{ticker}"
     st.session_state.setdefault(state_key, [])
     with st.form(f"ask_{ticker}", clear_on_submit=True, border=False):
-        question = st.text_input(
-            f"Ask about {company['name']}",
+        typed = st.text_input(
+            f"Ask about {fmt.display_name(company['name'])}",
             placeholder=f"e.g. {COMPANY_EXAMPLE}",
             max_chars=500,
         )
         submitted = st.form_submit_button("Ask", type="primary", icon=":material/send:")
-    if submitted and question.strip():
-        with st.spinner("Reading the filings…"):
-            ask_and_store(question.strip(), {"ticker": ticker}, state_key)
-    render_conversation(state_key)
+    question = (typed if submitted else "") or st.session_state.pop(f"{state_key}_pending", "")
+    question = (question or "").strip()
+    render_conversation(state_key, follow_ups=not question)
+    if question:
+        ask_live(question, {"ticker": ticker}, state_key)

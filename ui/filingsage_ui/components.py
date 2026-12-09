@@ -13,6 +13,7 @@ Visual system — "an annotated annual report":
 from __future__ import annotations
 
 import html
+import re
 
 import altair as alt
 import streamlit as st
@@ -54,6 +55,10 @@ html, body, [class*="st-"] { font-variant-numeric: tabular-nums; }
 .fs-mast .fs-facts { display: flex; flex-wrap: wrap; gap: 0.4rem 1.6rem; margin-top: 0.9rem; }
 .fs-mast .fs-facts span { color: #D5DDE5; font-size: 0.92rem; }
 .fs-mast .fs-facts b { color: #8C9AA8; font-weight: 500; margin-right: 0.35rem; }
+/* Compact variant for the working pages (Filings, Pipeline): a title bar, not a banner. */
+.fs-mast.compact { padding: 0.7rem 1.2rem 0.65rem; margin: 0.1rem 0 0.9rem 0; }
+.fs-mast.compact h1 { font-size: 1.45rem; }
+.fs-mast.compact .fs-ticker { font-size: 0.78rem; margin-bottom: 0.1rem; }
 
 /* Reading text — answers and filing excerpts — in the serif. */
 .fs-answer {
@@ -81,12 +86,38 @@ html, body, [class*="st-"] { font-variant-numeric: tabular-nums; }
 }
 .fs-meta { color: var(--fs-muted); font-size: 0.85rem; }
 
-/* Company cards on the overview grid. */
-.fs-card-head { display: flex; align-items: baseline; gap: 0.6rem; }
-.fs-card-head .t { font-weight: 600; font-size: 1.15rem; color: var(--fs-ink); }
-.fs-card-head .n { color: var(--fs-muted); font-size: 0.92rem; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.fs-card-sector { color: var(--fs-muted); font-size: 0.82rem; margin: 0.1rem 0 0.7rem 0; }
+/* Answer actions: Copy looks like the Streamlit secondary buttons beside it. */
+.fs-copy {
+  font: inherit; font-size: 0.875rem; color: var(--fs-ink); background: #FFFFFF;
+  border: 1px solid var(--fs-rule); border-radius: 6px; padding: 0.38rem 0.8rem;
+  cursor: pointer; line-height: 1.4;
+}
+.fs-copy:hover { border-color: var(--fs-teal); color: var(--fs-teal); }
+.fs-copy:focus-visible { outline: 2px solid var(--fs-teal); outline-offset: 2px; }
+
+/* Company cards on the overview grid. The whole header (ticker + name) is one
+   link to the company page: an st.page_link, so navigation stays in-app. */
+[class*="st-key-card-"] [data-testid="stPageLink"] a {
+  padding: 0.1rem 0; min-height: 0; border-radius: 6px;
+}
+[class*="st-key-card-"] [data-testid="stPageLink"] a p { font-size: 1.02rem; color: var(--fs-muted); line-height: 1.3; }
+[class*="st-key-card-"] [data-testid="stPageLink"] a p strong { font-size: 1.2rem; color: var(--fs-ink); margin-right: 0.45rem; }
+[class*="st-key-card-"] [data-testid="stPageLink"] a:hover p, [class*="st-key-card-"] [data-testid="stPageLink"] a:hover p strong { color: var(--fs-teal); }
+.fs-card-sector { color: var(--fs-muted); font-size: 0.82rem; margin: 0.1rem 0 0.6rem 0; }
+.fs-card-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 0.8rem; }
+.fs-spark { flex: none; display: flex; align-items: flex-end; gap: 4px; }
+.fs-spark i { display: block; width: 7px; background: #1478A0; border-radius: 2px 2px 0 0; }
+.fs-card-sector { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Latest-filings feed beside the cards. */
+.fs-feed-item { display: grid; grid-template-columns: 4.2rem 1fr; gap: 0.6rem;
+  padding: 0.55rem 0; border-bottom: 1px solid #EEF1F4; font-size: 0.9rem; }
+.fs-feed-item .d { color: var(--fs-muted); font-size: 0.82rem; padding-top: 0.1rem; }
+.fs-feed-item .t { font-weight: 600; color: var(--fs-ink); margin-right: 0.35rem; }
+.fs-feed-item .f { color: var(--fs-muted); font-size: 0.8rem; }
+.fs-feed-item a { color: var(--fs-ink); text-decoration: none; }
+.fs-feed-item a:hover { color: var(--fs-teal); text-decoration: underline; }
+.fs-feed-item .e { color: var(--fs-ink); line-height: 1.35; }
 .fs-figure { font-size: 1.55rem; font-weight: 600; color: var(--fs-ink); line-height: 1.1; }
 .fs-figure-label { color: var(--fs-muted); font-size: 0.8rem; margin-top: 0.15rem; }
 .fs-up { color: #1E7A4C; font-weight: 600; }
@@ -98,18 +129,26 @@ html, body, [class*="st-"] { font-variant-numeric: tabular-nums; }
 
 /* Financial statement table: right-aligned tabular figures, section rules. */
 .fs-table-wrap { overflow-x: auto; border: 1px solid var(--fs-rule); border-radius: 8px; }
-table.fs-statement { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+/* separate, not collapse: a sticky cell keeps its borders only that way. */
+table.fs-statement { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 0.9rem; }
+/* The label column stays put while the periods scroll sideways. */
+.fs-statement th:first-child, .fs-statement td:first-child {
+  position: sticky; left: 0; z-index: 1; background: #FFFFFF;
+  box-shadow: 1px 0 0 var(--fs-rule); min-width: 11rem;
+}
 .fs-statement th, .fs-statement td { padding: 0.42rem 0.8rem; white-space: nowrap; }
 .fs-statement thead th {
   text-align: right; color: var(--fs-muted); font-weight: 500;
   border-bottom: 1px solid var(--fs-rule); background: #F7F9FA;
 }
 .fs-statement thead th:first-child, .fs-statement td:first-child { text-align: left; }
+.fs-statement thead th:first-child { background: #F7F9FA; }
 .fs-statement td { text-align: right; color: var(--fs-ink); border-bottom: 1px solid #EEF1F4; }
 .fs-statement tr.section td {
   font-family: "Source Serif 4", Georgia, serif; font-weight: 600; font-size: 0.98rem;
   background: #FBFCFD; padding-top: 0.75rem; border-bottom: 1px solid var(--fs-rule);
 }
+.fs-statement tr.section td:first-child { background: #FBFCFD; }
 .fs-statement tr.ratio td { color: var(--fs-muted); font-size: 0.86rem; }
 .fs-statement sup { color: var(--fs-teal); font-weight: 600; }
 
@@ -134,6 +173,22 @@ table.fs-statement { border-collapse: collapse; width: 100%; font-size: 0.9rem; 
 .fs-datanote.info .tag { color: #4A5560; background: #EEF1F4; }
 .fs-datanote .msg { color: var(--fs-ink); margin-top: 0.25rem; font-size: 0.92rem; }
 
+/* Narrow screens: tighter page padding and masthead, one-line chips. */
+@media (max-width: 640px) {
+  [data-testid="stMainBlockContainer"] { padding-left: 1rem; padding-right: 1rem; }
+  .fs-mast { padding: 1.1rem 1.1rem 1rem; }
+  .fs-mast h1 { font-size: 1.6rem; }
+  .fs-mast.compact h1 { font-size: 1.3rem; }
+  .fs-event { grid-template-columns: 5.5rem 1fr; gap: 0.6rem; }
+  /* Key-number tiles (company page) and pipeline stats: two per row instead of a tall stack. */
+  .st-key-tiles [data-testid="stHorizontalBlock"], .st-key-stats [data-testid="stHorizontalBlock"] {
+    flex-wrap: wrap; gap: 0.6rem;
+  }
+  .st-key-tiles [data-testid="stColumn"], .st-key-stats [data-testid="stColumn"] {
+    min-width: calc(50% - 0.6rem) !important; flex: 1 1 calc(50% - 0.6rem) !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
@@ -150,10 +205,16 @@ def client() -> FilingSageClient:
     return FilingSageClient()
 
 
-def masthead(title: str, lede: str = "", *, eyebrow: str = "", facts: list[tuple[str, str]] = ()) -> None:
+def masthead(
+    title: str, lede: str = "", *, eyebrow: str = "", facts: list[tuple[str, str]] = (),
+    compact: bool = False,
+) -> None:
     """The dark band each page opens with. `facts` render as label/value
-    pairs under the title (sector, exchange, fiscal year end...)."""
-    parts = ['<div class="fs-mast">']
+    pairs under the title (sector, exchange, fiscal year end...). `compact`
+    is the slim title bar the working pages use: smaller padding, no lede."""
+    parts = [f'<div class="fs-mast{" compact" if compact else ""}">']
+    if compact:
+        lede, facts = "", ()
     if eyebrow:
         parts.append(f'<div class="fs-ticker">{html.escape(eyebrow)}</div>')
     parts.append(f"<h1>{html.escape(title)}</h1>")
@@ -181,6 +242,34 @@ def cached_overview() -> list[dict]:
     return client().overview()
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def cached_latest_filings(limit: int = 10) -> list[dict]:
+    return client().filings(limit=limit)
+
+
+# Per-company reads, cached briefly so switching tabs, flipping the period or
+# asking a question doesn't refetch everything (every tab renders on each
+# rerun). A failed call raises and is not cached.
+@st.cache_data(ttl=30, show_spinner=False)
+def cached_company(ticker: str) -> dict:
+    return client().company(ticker)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def cached_financials(ticker: str, period: str, limit: int) -> dict:
+    return client().financials(ticker, period=period, limit=limit)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def cached_company_events(ticker: str, limit: int) -> list[dict]:
+    return client().company_events(ticker, limit=limit)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def cached_company_filings(ticker: str, limit: int) -> list[dict]:
+    return client().filings(ticker=ticker, limit=limit)
+
+
 def signed_change_html(value: float | None, suffix: str = "") -> str:
     """'+12.3% y/y' in green or '−4.1% y/y' in red: the sign carries the
     meaning, the colour reinforces it."""
@@ -193,8 +282,53 @@ def signed_change_html(value: float | None, suffix: str = "") -> str:
 # --- answers (shared by the Ask page and the company page's Ask tab) ----------
 
 
-def render_answer(answer: dict, citations: list[dict]) -> None:
-    if fmt.model_unavailable(answer):
+def _copy_button(text: str, key: str) -> None:
+    """A real clipboard button. Streamlit has none of its own, so this is a
+    small script (st.html with unsafe_allow_javascript); the text travels as an
+    escaped attribute, never as markup. Needs a secure context, which
+    localhost is."""
+    ident = "fs-copy-" + re.sub(r"\W", "_", key)
+    st.html(
+        f'<button class="fs-copy" id="{ident}" type="button" data-text="{html.escape(text)}">'
+        "Copy answer</button>"
+        f"<script>(function(){{var b=document.getElementById('{ident}');"
+        "if(!b||b.dataset.ready)return;b.dataset.ready='1';"
+        "b.addEventListener('click',function(){"
+        "navigator.clipboard.writeText(b.dataset.text).then(function(){"
+        "b.textContent='Copied';setTimeout(function(){b.textContent='Copy answer'},1800)},"
+        "function(){b.textContent='Copy blocked by the browser';});});})();</script>",
+        unsafe_allow_javascript=True, width="content",
+    )
+
+
+def _source_body(citation: dict) -> None:
+    """A cited passage with the highlighter, its filing and the sec.gov link."""
+    st.html(
+        f'<div class="fs-excerpt"><mark>{fmt.excerpt_html(citation["text"])}</mark></div>'
+        f'<div class="fs-meta">{html.escape(fmt.display_name(citation["company"]))}, accession '
+        f'{html.escape(citation["accession_no"])}</div>'
+    )
+    exhibit = citation["section"] == "press_release"
+    st.link_button(
+        "Open exhibit on sec.gov" if exhibit else "Open filing on sec.gov",
+        citation["edgar_url"], icon=":material/open_in_new:",
+    )
+
+
+def render_answer(
+    answer: dict, citations: list[dict], *, question: str = "", key: str = "answer",
+    follow_ups_key: str | None = None,
+) -> None:
+    """One answer. `key` makes its widgets unique on the page; pass
+    `follow_ups_key` (a session-state key) on the latest answer to offer
+    follow-up questions, which are queued there.
+
+    Three outcomes (answer_status). No model reply shows only the busy
+    message: no answer card, claims, chips, follow-ups or buttons, because
+    there is nothing to cite or export. Insufficient evidence keeps its badge
+    and offers no follow-ups."""
+    state = fmt.answer_state(answer)
+    if state == fmt.MODEL_UNAVAILABLE:
         # Not "the filings don't cover this": no model read them for this question.
         st.info(fmt.MODEL_UNAVAILABLE_MESSAGE, icon=":material/hourglass_top:")
         return
@@ -211,7 +345,7 @@ def render_answer(answer: dict, citations: list[dict]) -> None:
         )
         return
 
-    if answer.get("insufficient_evidence"):
+    if state == fmt.INSUFFICIENT_EVIDENCE:
         st.badge(
             "Partial answer: the filings cover only part of this",
             icon=":material/rule:", color="orange",
@@ -238,48 +372,111 @@ def render_answer(answer: dict, citations: list[dict]) -> None:
 
     by_id = {c["chunk_id"]: c for c in citations}
     st.markdown("**Sources**")
-    for position, (chunk_id, n) in enumerate(numbers.items()):
-        citation = by_id.get(chunk_id)
-        if citation is None:
-            st.caption(f"[{n}] Source passage {chunk_id} is no longer in the database.")
-            continue
-        with st.expander(f"{n}. {fmt.source_title(citation)}", expanded=position == 0):
-            st.html(
-                f'<div class="fs-excerpt"><mark>{fmt.excerpt_html(citation["text"])}</mark></div>'
-                f'<div class="fs-meta">{html.escape(citation["company"])}, accession '
-                f'{html.escape(citation["accession_no"])}</div>'
-            )
-            exhibit = citation["section"] == "press_release"
-            st.link_button(
-                "Open exhibit on sec.gov" if exhibit else "Open filing on sec.gov",
-                citation["edgar_url"], icon=":material/open_in_new:",
+    found = [(n, by_id[cid]) for cid, n in numbers.items() if cid in by_id]
+    for cid, n in numbers.items():
+        if cid not in by_id:
+            st.caption(f"[{n}] Source passage {cid} is no longer in the database.")
+    # Numbered chips, each opening the passage; the first stays open below.
+    with st.container(horizontal=True, gap="small"):
+        for n, citation in found:
+            with st.popover(
+                f"{n}  {fmt.display_ticker(citation['ticker'])} {citation['form_type']}",
+                help=fmt.source_title(citation), key=f"{key}_chip_{n}",
+            ):
+                st.markdown(f"**{fmt.source_title(citation)}**")
+                _source_body(citation)
+    if found:
+        n, first = found[0]
+        with st.expander(f"{n}. {fmt.source_title(first)}", expanded=True):
+            _source_body(first)
+
+    export = fmt.answer_markdown(question or "Answer", answer, citations)
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        _copy_button(export, key)
+        st.download_button(
+            "Download answer (Markdown)", export, file_name=fmt.answer_filename(question),
+            mime="text/markdown", icon=":material/download:", key=f"{key}_download",
+            on_click="ignore",  # a download shouldn't re-run the page and drop the live answer
+        )
+
+    if follow_ups_key and state == fmt.ANSWERED:
+        suggestions = fmt.follow_up_questions(question, answer, citations)
+        if suggestions:
+            def _queue() -> None:
+                # The pills' own callback is where their state may be reset, so a
+                # chosen follow-up can't re-fire on every later rerun.
+                st.session_state[follow_ups_key] = st.session_state[f"{key}_followup"]
+                st.session_state[f"{key}_followup"] = None
+
+            st.pills(
+                "Ask next", suggestions, selection_mode="single",
+                key=f"{key}_followup", on_change=_queue,
             )
 
 
-def ask_and_store(question: str, scope: dict, state_key: str) -> None:
-    """Ask the API, resolve citations, append to the conversation stored at
-    st.session_state[state_key]; errors go to f"{state_key}_error"."""
+def ask_and_store(question: str, scope: dict, state_key: str) -> dict | None:
+    """Ask the API, resolve citations, append the turn to the conversation at
+    st.session_state[state_key] and return it. On failure the message goes to
+    f"{state_key}_error" and None comes back."""
     try:
         answer = client().ask(question, **scope)
         cited = sorted({cid for claim in answer["claims"] for cid in claim["chunk_ids"]})
         citations = client().citations(cited)
     except ApiError as err:
         st.session_state[f"{state_key}_error"] = str(err)
-        return
+        return None
     st.session_state[f"{state_key}_error"] = None
-    st.session_state[state_key].append(
-        {"question": question, "scope": scope, "answer": answer, "citations": citations}
-    )
+    turn = {"question": question, "scope": scope, "answer": answer, "citations": citations}
+    st.session_state[state_key].append(turn)
+    return turn
 
 
-def render_conversation(state_key: str) -> None:
-    for turn in st.session_state.get(state_key, []):
-        with st.chat_message("user", avatar=":material/person:"):
-            st.markdown(f"{turn['question']}  \n:gray[{fmt.searched_label(turn['answer'])}]")
-        with st.chat_message("assistant", avatar=":material/plagiarism:"):
-            render_answer(turn["answer"], turn["citations"])
+def _render_turn(turn: dict, state_key: str, index: int, *, follow_ups: bool) -> None:
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(f"{turn['question']}  \n:gray[{fmt.searched_label(turn['answer'])}]")
+    with st.chat_message("assistant", avatar=":material/plagiarism:"):
+        render_answer(
+            turn["answer"], turn["citations"], question=turn["question"],
+            key=f"{state_key}_{index}",
+            follow_ups_key=f"{state_key}_pending" if follow_ups else None,
+        )
+
+
+def render_conversation(state_key: str, *, follow_ups: bool = True) -> None:
+    """Every turn so far. Only the latest answer offers follow-ups, and none
+    do while a new question is being asked (`follow_ups=False`)."""
+    turns = st.session_state.get(state_key, [])
+    for i, turn in enumerate(turns):
+        _render_turn(turn, state_key, i, follow_ups=follow_ups and i == len(turns) - 1)
     if st.session_state.get(f"{state_key}_error"):
         st.error(st.session_state[f"{state_key}_error"], icon=":material/error:")
+
+
+def ask_live(question: str, scope: dict, state_key: str) -> None:
+    """Ask a new question and show it in place: the question, a status step
+    that runs while the API works, then the answer. /qa is one blocking call
+    and reports no stages, so the step is one honest line, "Reading the
+    filings", with no invented sub-steps or timings; it ends matching the
+    outcome (complete only for a real answer)."""
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(question)
+    with st.chat_message("assistant", avatar=":material/plagiarism:"):
+        with st.status("Reading the filings…", state="running") as status:
+            turn = ask_and_store(question, scope, state_key)
+            if turn is None:
+                status.update(label="Couldn't get an answer", state="error", expanded=False)
+            else:
+                label, state = fmt.answer_summary(turn["answer"], turn["citations"])
+                status.update(label=label, state=state, expanded=False)
+        if turn is None:
+            st.error(st.session_state[f"{state_key}_error"], icon=":material/error:")
+            return
+        st.caption(fmt.searched_label(turn["answer"]))
+        render_answer(
+            turn["answer"], turn["citations"], question=question,
+            key=f"{state_key}_{len(st.session_state[state_key]) - 1}",
+            follow_ups_key=f"{state_key}_pending",
+        )
 
 
 # --- charts ------------------------------------------------------------------
@@ -370,7 +567,9 @@ def statement_table_html(columns: list[dict], period: str) -> str:
     body = []
     for metric, label, kind in fmt.STATEMENT_ROWS:
         if metric is None:
-            body.append(f'<tr class="section"><td colspan="{len(columns) + 1}">{label}</td></tr>')
+            # Label and an empty spanning cell, so the sticky first column holds
+            # the heading while the rest of the row scrolls.
+            body.append(f'<tr class="section"><td>{label}</td><td colspan="{len(columns)}"></td></tr>')
             continue
         if all(c["values"].get(metric) is None for c in columns):
             continue  # a line this company doesn't report (e.g. gross profit at a bank)
