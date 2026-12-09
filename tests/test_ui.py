@@ -343,3 +343,187 @@ def test_a_missing_model_reply_is_not_shown_as_missing_evidence():
     assert fmt.model_unavailable({"answer_status": "insufficient_evidence", "claims": []}) is False
     assert fmt.model_unavailable({"answer_status": "answered", "claims": []}) is False
     assert fmt.model_unavailable({"answer": "from an API that predates the field"}) is False
+
+
+# --- display names ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    ("AMAZON COM INC", "Amazon.com Inc"),            # override: EDGAR drops the dot
+    ("JPMORGAN CHASE & CO", "JPMorgan Chase & Co"),  # override: brand capitalisation
+    ("NVIDIA CORP", "NVIDIA Corp"),
+    ("UNITEDHEALTH GROUP INC", "UnitedHealth Group Inc"),
+    ("Apple Inc.", "Apple Inc."),                    # already styled: untouched
+    ("Meta Platforms, Inc.", "Meta Platforms, Inc."),
+    ("WALT DISNEY CO", "Walt Disney Co"),            # fallback: title-case
+    ("MOODY'S CORP", "Moody's Corp"),                # str.title() would give "Moody'S"
+    ("ACME HOLDINGS LLC", "Acme Holdings LLC"),      # kept-upper word
+    ("  ACME   CORP ", "Acme Corp"),
+    ("", ""),
+    (None, ""),
+])
+def test_company_names_are_title_cased_for_display_only(raw, shown):
+    assert fmt.display_name(raw) == shown
+
+
+def test_ticker_and_label_are_consistent():
+    assert fmt.display_ticker(" amzn ") == "AMZN"
+    assert fmt.company_label("amzn", "AMAZON COM INC") == "AMZN · Amazon.com Inc"
+
+
+# --- answer status ------------------------------------------------------------
+
+CITATIONS = [
+    {"chunk_id": 11, "ticker": "AAPL", "company": "Apple Inc.", "form_type": "10-K",
+     "filed_at": "2025-10-31", "section": "risk_factors", "accession_no": "0000320193-25-000079",
+     "edgar_url": "https://www.sec.gov/Archives/edgar/data/320193/x/aapl.htm",
+     "text": "Competition   is intense\nin all markets."},
+    {"chunk_id": 12, "ticker": "AAPL", "company": "Apple Inc.", "form_type": "8-K",
+     "filed_at": "2026-01-29", "section": "press_release", "accession_no": "0000320193-26-000010",
+     "edgar_url": "https://www.sec.gov/Archives/edgar/data/320193/y/ex99.htm", "text": "Revenue was $1."},
+]
+ANSWERED_BODY = {
+    "answer": "Apple faces intense competition.", "answer_status": "answered",
+    "claims": [{"text": "Competition is intense.", "chunk_ids": [11]},
+               {"text": "Revenue was reported.", "chunk_ids": [12, 11]}],
+    "confidence": "medium", "insufficient_evidence": False, "scope_ticker": "AAPL",
+}
+INSUFFICIENT_BODY = {"answer": "The filings don't say.", "answer_status": "insufficient_evidence",
+                     "claims": [], "insufficient_evidence": True}
+UNAVAILABLE_BODY = {"answer": "busy", "answer_status": "model_unavailable",
+                    "claims": [], "insufficient_evidence": True}
+
+
+def test_answer_state_reads_all_three_statuses():
+    assert fmt.answer_state(ANSWERED_BODY) == "answered"
+    assert fmt.answer_state(INSUFFICIENT_BODY) == "insufficient_evidence"
+    assert fmt.answer_state(UNAVAILABLE_BODY) == "model_unavailable"
+
+
+def test_answer_state_of_an_older_api_without_a_status_comes_from_the_claims():
+    assert fmt.answer_state({"claims": [{"text": "x", "chunk_ids": [1]}]}) == "answered"
+    assert fmt.answer_state({"claims": []}) == "insufficient_evidence"
+    assert fmt.answer_state({"answer_status": "something_new", "claims": []}) == "insufficient_evidence"
+
+
+def test_the_status_step_ends_matching_each_outcome():
+    assert fmt.answer_summary(ANSWERED_BODY, CITATIONS) == ("Answered from 2 sources", "complete")
+    label, state = fmt.answer_summary(INSUFFICIENT_BODY, [])
+    assert state == "complete" and "not enough evidence" in label
+    # No model reply is never marked complete.
+    assert fmt.answer_summary(UNAVAILABLE_BODY, []) == ("No answer this time", "error")
+
+
+def test_one_source_reads_in_the_singular():
+    one = {**ANSWERED_BODY, "claims": [{"text": "x", "chunk_ids": [11]}]}
+    assert fmt.answer_summary(one, CITATIONS)[0] == "Answered from 1 source"
+
+
+# --- markdown export ----------------------------------------------------------
+
+
+def test_markdown_export_has_answer_claims_and_full_citations():
+    md = fmt.answer_markdown("What are Apple's risks?", ANSWERED_BODY, CITATIONS)
+
+    assert md.startswith("# What are Apple's risks?")
+    assert "Apple faces intense competition." in md
+    assert "- Competition is intense. [1]" in md
+    assert "- Revenue was reported. [2][1]" in md          # numbering follows first appearance
+    for expected in (
+        "### [1] AAPL 10-K filed 31 Oct 2025, Risk factors",
+        "- Company: Apple Inc. (AAPL)", "- Form: 10-K", "- Filed: 31 Oct 2025",
+        "- Section: Risk factors", "- Accession: 0000320193-25-000079",
+        "- Link: https://www.sec.gov/Archives/edgar/data/320193/x/aapl.htm",
+        "> Competition is intense in all markets.",           # whitespace collapsed
+        "- Section: Earnings press release (Exhibit 99.1)",
+    ):
+        assert expected in md
+    assert "Searched AAPL filings" in md
+
+
+def test_markdown_export_survives_a_citation_that_is_no_longer_stored():
+    md = fmt.answer_markdown("q", ANSWERED_BODY, [CITATIONS[0]])
+
+    assert "[2] Source passage 12 is no longer in the database." in md
+
+
+def test_download_filename_is_a_safe_slug():
+    assert fmt.answer_filename("What are Apple's main risks?") == "filingsage-what-are-apple-s-main-risks.md"
+    assert fmt.answer_filename("???") == "filingsage-answer.md"
+    assert "/" not in fmt.answer_filename("a/b\\c: d")
+
+
+# --- follow-ups ----------------------------------------------------------------
+
+
+def test_follow_ups_follow_the_section_of_the_top_source():
+    risks = fmt.follow_up_questions("What are Apple's risks?", ANSWERED_BODY, CITATIONS)
+
+    assert len(risks) == 3
+    assert risks[0] == "What does Apple Inc. say about competition?"
+    results_body = {**ANSWERED_BODY, "claims": [{"text": "x", "chunk_ids": [12]}]}
+    results = fmt.follow_up_questions("q", results_body, CITATIONS)
+    assert "What did Apple Inc. say about its outlook?" in results
+
+
+def test_follow_ups_use_the_display_name_of_all_caps_companies():
+    amazon = [{**CITATIONS[0], "company": "AMAZON COM INC", "section": "mdna"}]
+    body = {**ANSWERED_BODY, "claims": [{"text": "x", "chunk_ids": [11]}]}
+
+    assert all("Amazon.com Inc" in q for q in fmt.follow_up_questions("q", body, amazon))
+
+
+def test_follow_ups_never_repeat_the_question_and_fall_back_to_generic_ones():
+    asked = "What does Apple Inc. say about competition?"
+    out = fmt.follow_up_questions(asked, ANSWERED_BODY, CITATIONS)
+    assert asked not in out and len(out) == 3
+    other = [{**CITATIONS[0], "section": "item_5.02"}]   # no templates for this section
+    body = {**ANSWERED_BODY, "claims": [{"text": "x", "chunk_ids": [11]}]}
+    assert fmt.follow_up_questions("q", body, other)[0] == "What are the biggest risks Apple Inc. describes?"
+
+
+def test_no_follow_ups_unless_the_question_was_answered():
+    assert fmt.follow_up_questions("q", INSUFFICIENT_BODY, CITATIONS) == []
+    assert fmt.follow_up_questions("q", UNAVAILABLE_BODY, CITATIONS) == []
+    assert fmt.follow_up_questions("q", ANSWERED_BODY, []) == []   # cited passages not found
+
+
+# --- sparkline and feed -------------------------------------------------------
+
+SERIES = [
+    {"end": "2025-03-29", "value": 100.0, "derived": False},
+    {"end": "2025-06-28", "value": 50.0, "derived": False},
+    {"end": "2025-09-27", "value": 200.0, "derived": True},
+]
+
+
+def test_sparkline_bars_scale_from_zero_and_flag_derived_quarters():
+    bars = fmt.sparkline_bars(SERIES, height=40)
+
+    assert [b["height"] for b in bars] == [20, 10, 40]
+    assert [b["derived"] for b in bars] == [False, False, True]
+
+
+def test_sparkline_bars_handle_empty_flat_and_non_positive_series():
+    assert fmt.sparkline_bars([]) == []
+    assert [b["height"] for b in fmt.sparkline_bars(SERIES[:1], height=28)] == [28]
+    odd = [{"end": "2025-03-29", "value": -5.0}, {"end": "2025-06-28", "value": 0.0}]
+    assert [b["height"] for b in fmt.sparkline_bars(odd)] == [2, 2]
+
+
+def test_sparkline_svg_is_thin_bars_with_a_text_alternative_and_no_axes():
+    svg = fmt.sparkline_svg(SERIES)
+
+    assert svg.count("<rect") == 3
+    assert svg.count('opacity="0.4"') == 1                        # the derived quarter
+    assert "Mar 2025 ($100" in svg and "Sep 2025 ($200" in svg    # first and last figures
+    assert "<line" not in svg and "<text" not in svg
+    assert fmt.sparkline_svg([]) == ""
+
+
+def test_feed_text_names_8k_events_and_other_forms_plainly():
+    assert fmt.feed_text({"form_type": "8-K", "events": ["Released earnings results"]}) == "Released earnings results"
+    assert fmt.feed_text({"form_type": "8-K", "events": ["A", "B"]}) == "A; B"
+    assert fmt.feed_text({"form_type": "10-K", "events": []}) == "Annual report"
+    assert fmt.feed_text({"form_type": "10-Q"}) == "Quarterly report"
+    assert fmt.feed_text({"form_type": "S-1", "events": []}) == "Filing"

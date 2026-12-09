@@ -8,6 +8,8 @@ import html
 import re
 from datetime import UTC, date, datetime
 
+from filingsage_ui.examples import FOLLOW_UP_DEFAULT, FOLLOW_UP_TEMPLATES
+
 # Parser section keys (parsing/sections.py) -> what a reader calls them.
 # Shown instead of an answer when no language model replied (the API's
 # answer_status). The UI is its own image and can't import the API's text; a
@@ -424,3 +426,203 @@ def is_recent(filed_at: str | None, *, days: int = 7, today: date | None = None)
     if not filed_at:
         return False
     return ((today or date.today()) - date.fromisoformat(filed_at)).days <= days
+
+
+# --- names ---------------------------------------------------------------------
+
+# EDGAR files many company names in capitals ("AMAZON COM INC"). For display
+# only: the raw name stays in the data. Names the generic rule would get wrong
+# (a brand with its own capitalisation, a dot EDGAR dropped) are listed.
+NAME_OVERRIDES: dict[str, str] = {
+    "AMAZON COM INC": "Amazon.com Inc",
+    "JPMORGAN CHASE & CO": "JPMorgan Chase & Co",
+    "NVIDIA CORP": "NVIDIA Corp",
+    "UNITEDHEALTH GROUP INC": "UnitedHealth Group Inc",
+    "MICROSOFT CORP": "Microsoft Corp",
+    "VISA INC.": "Visa Inc.",
+}
+# Words that stay in capitals when everything else is title-cased.
+_KEEP_UPPER = {"LLC", "LP", "LLP", "USA", "US", "UK", "NV", "SA", "AG", "REIT", "ETF"}
+_WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+
+
+def display_name(name: str | None) -> str:
+    """'AMAZON COM INC' -> 'Amazon.com Inc'. A name that already has lower-case
+    letters ('Apple Inc.') was styled by its filer and is left alone; an
+    all-capitals name uses NAME_OVERRIDES, else is title-cased word by word."""
+    name = " ".join((name or "").split())
+    if not name or any(ch.islower() for ch in name):
+        return name
+    if name in NAME_OVERRIDES:
+        return NAME_OVERRIDES[name]
+
+    def fix(match: re.Match) -> str:
+        word = match.group(0)
+        return word if word in _KEEP_UPPER else word.capitalize()
+
+    return _WORD.sub(fix, name)
+
+
+def display_ticker(ticker: str | None) -> str:
+    return (ticker or "").strip().upper()
+
+
+def company_label(ticker: str, name: str) -> str:
+    """'AMZN · Amazon.com Inc' — one way to name a company in pickers and lists."""
+    return f"{display_ticker(ticker)} · {display_name(name)}"
+
+
+# --- answers -------------------------------------------------------------------
+
+ANSWERED, INSUFFICIENT_EVIDENCE, MODEL_UNAVAILABLE = (
+    "answered", "insufficient_evidence", "model_unavailable",
+)
+
+
+def answer_state(answer: dict) -> str:
+    """Which of the three outcomes a /qa response is. The API's answer_status
+    wins; an older API without it is read from the claims, as before."""
+    status = answer.get("answer_status")
+    if status in (ANSWERED, INSUFFICIENT_EVIDENCE, MODEL_UNAVAILABLE):
+        return status
+    return ANSWERED if answer.get("claims") else INSUFFICIENT_EVIDENCE
+
+
+def answer_summary(answer: dict, citations: list[dict]) -> tuple[str, str]:
+    """(label, st.status state) for the step shown while and after asking.
+    Only a real answer is 'complete'; no model reply is plain 'No answer this
+    time', never dressed up as success."""
+    state = answer_state(answer)
+    if state == MODEL_UNAVAILABLE:
+        return "No answer this time", "error"
+    if state == INSUFFICIENT_EVIDENCE:
+        return "Searched the filings; not enough evidence to answer", "complete"
+    n = len(citation_numbers(answer.get("claims") or []))
+    return f"Answered from {_plural(n, 'source')}", "complete"
+
+
+def answer_markdown(question: str, answer: dict, citations: list[dict]) -> str:
+    """The answer as a Markdown document: question, answer, the claims with
+    their source numbers, then every source in full (ticker, form, date,
+    section, accession, link and the cited passage)."""
+    lines = [f"# {question}", "", answer.get("answer", "").strip(), ""]
+    claims = answer.get("claims") or []
+    numbers = citation_numbers(claims)
+    if claims:
+        lines += ["## What this is based on", ""]
+        for claim in claims:
+            refs = "".join(f"[{numbers[cid]}]" for cid in claim.get("chunk_ids", []))
+            lines.append(f"- {claim['text']} {refs}".rstrip())
+        lines.append("")
+    by_id = {c["chunk_id"]: c for c in citations}
+    if numbers:
+        lines += ["## Sources", ""]
+    for chunk_id, n in numbers.items():
+        c = by_id.get(chunk_id)
+        if c is None:
+            lines += [f"[{n}] Source passage {chunk_id} is no longer in the database.", ""]
+            continue
+        lines += [
+            f"### [{n}] {source_title(c)}",
+            "",
+            f"- Company: {display_name(c['company'])} ({display_ticker(c['ticker'])})",
+            f"- Form: {c['form_type']}",
+            f"- Filed: {format_date(c['filed_at'])}",
+            f"- Section: {section_label(c['section'])}",
+            f"- Accession: {c['accession_no']}",
+            f"- Link: {c['edgar_url']}",
+            "",
+            f"> {' '.join(c['text'].split())}",
+            "",
+        ]
+    lines += [f"_{searched_label(answer)}. Generated by FilingSage from SEC filings._", ""]
+    return "\n".join(lines)
+
+
+def answer_filename(question: str, *, ext: str = "md") -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", question.lower()).strip("-")[:50].strip("-")
+    return f"filingsage-{slug or 'answer'}.{ext}"
+
+
+# Follow-up question templates live with the other example questions
+# (examples.py): one place to check them against the live system.
+def follow_up_questions(
+    question: str, answer: dict, citations: list[dict], *, count: int = 3
+) -> list[str]:
+    """Next questions to offer after an answer, from fixed templates keyed to
+    the section of the top source and filled with its company's name. No model
+    call. Nothing for an answer without sources, and never the question just asked."""
+    if answer_state(answer) != ANSWERED:
+        return []
+    numbers = citation_numbers(answer.get("claims") or [])
+    by_id = {c["chunk_id"]: c for c in citations}
+    top = next((by_id[cid] for cid in numbers if cid in by_id), None)
+    if top is None:
+        return []
+    company = display_name(top["company"])
+    candidates = [*FOLLOW_UP_TEMPLATES.get(top["section"], []), *FOLLOW_UP_DEFAULT]
+    asked = " ".join(question.lower().split())
+    out: list[str] = []
+    for template in candidates:
+        text = template.format(company=company)
+        if " ".join(text.lower().split()) != asked and text not in out:
+            out.append(text)
+    return out[:count]
+
+
+# --- sparkline and feed --------------------------------------------------------
+
+
+def sparkline_bars(series: list[dict], *, height: int = 28) -> list[dict]:
+    """Bar geometry for a revenue sparkline: one bar per quarter, oldest first,
+    heights proportional to revenue from a zero baseline (never stretched to the
+    min, so a flat company looks flat). Negative or missing values draw as the
+    thinnest visible bar."""
+    values = [max(p["value"] or 0, 0) for p in series]
+    top = max(values, default=0)
+    bars = []
+    for point, value in zip(series, values, strict=True):
+        h = max(round(height * value / top), 2) if top else 2
+        bars.append({
+            "height": h, "derived": bool(point.get("derived")),
+            "end": point["end"], "value": point["value"],
+        })
+    return bars
+
+
+def sparkline_svg(series: list[dict], *, width: int = 128, height: int = 28) -> str:
+    """The sparkline as inline SVG: thin bars, derived quarters lighter, no
+    axes. The title and aria-label carry the first and last figures so it
+    isn't a picture only."""
+    bars = sparkline_bars(series, height=height)
+    if not bars:
+        return ""
+    step = width / len(bars)
+    bar_w = max(step * 0.5, 2)
+    rects = "".join(
+        f'<rect x="{i * step + (step - bar_w) / 2:.1f}" y="{height - b["height"]}" '
+        f'width="{bar_w:.1f}" height="{b["height"]}" rx="1.5" fill="#1478A0" '
+        f'opacity="{0.4 if b["derived"] else 1}"/>'
+        for i, b in enumerate(bars)
+    )
+    first, last = series[0], series[-1]
+    label = (
+        f"Quarterly revenue from {period_label(first['end'], 'quarter')} "
+        f"({money(first['value'])}) to {period_label(last['end'], 'quarter')} "
+        f"({money(last['value'])})"
+    )
+    return (
+        f'<svg class="fs-spark" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        f'role="img" aria-label="{html.escape(label)}"><title>{html.escape(label)}</title>{rects}</svg>'
+    )
+
+
+FORM_FEED_TEXT = {"10-K": "Annual report", "10-Q": "Quarterly report"}
+
+
+def feed_text(filing: dict) -> str:
+    """What a filing is, for the latest-filings feed: an 8-K's events in plain
+    language, else the form's own name."""
+    if filing.get("events"):
+        return "; ".join(filing["events"])
+    return FORM_FEED_TEXT.get(filing["form_type"], FORM_DESCRIPTIONS.get(filing["form_type"], "Filing"))
