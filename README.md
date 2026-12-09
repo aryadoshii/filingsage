@@ -17,6 +17,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Full stack on one `docker compose up` — API, worker, scheduler, Postgres, Redis, Qdrant | ✅ Shipped |
 | Bronze → silver → gold medallion pipeline | ✅ Shipped |
 | Section-aware parsing across all three form types, with page headers, footers and numbers stripped | ✅ Shipped |
+| Earnings press releases (8-K Exhibit 99.1) downloaded, searchable and cited with a link to the exhibit | ✅ Shipped |
 | Hybrid vector search — BGE-small dense + BM25 sparse, RRF-fused | ✅ Shipped |
 | Cross-encoder reranking, top-40 → top-8 | ✅ Shipped |
 | Cited Q&A — each claim mapped to the chunks supporting it | ✅ Shipped |
@@ -40,7 +41,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Compare companies; what changed vs. the last filing | 🗺️ Roadmap |
 | Production web frontend (Next.js) | 🗺️ Roadmap |
 
-**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 408 tests.
+**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 444 tests.
 
 ---
 
@@ -192,6 +193,8 @@ docker compose exec api python -m filingsage.cli reconcile    # re-queue stuck f
 docker compose exec api python -m filingsage.cli audit-financials GOOGL   # every figure with its XBRL tag and source filing
 docker compose exec worker python -m filingsage.cli rebuild --all --dry-run   # re-derive text and vectors after a parser change
 docker compose exec worker python -m filingsage.cli audit-coverage   # share of each 10-K/10-Q that is searchable, and where
+docker compose exec worker python -m filingsage.cli backfill-exhibits   # press releases for 8-Ks already held, then:
+docker compose exec worker python -m filingsage.cli rebuild --all --with-exhibit
 python scripts/check_example_questions.py          # does every example question on the dashboard still get answered?
 docker compose exec worker python -m filingsage.cli recover-stale --dry-run   # after data loss: rebuild from EDGAR
 docker compose exec worker python -m filingsage.cli recover-stale
@@ -221,7 +224,7 @@ Every non-obvious choice here is documented with its reasoning, the alternative 
 - **One SEC budget for every process, as a sliding window** — each worker process had its own 8 req/s limiter, so two together could exceed SEC's 10 req/s. The shared limiter lives in Redis; a per-second counter was rejected because it lets a full budget through on each side of a second boundary — 2 × 8 = 16 requests within a fraction of a second.
 - **A rate limiter that didn't limit anything** — forging `X-Forwarded-For` against the live deployment showed Fly *prepends* rather than replaces, making the limit bypassable by anyone setting a header. `Fly-Client-IP` proved unspoofable under the same test.
 
-📄 **[Full decision log →](docs/decisions.md)** — all 43 entries, including the production incidents and what they cost to learn.
+📄 **[Full decision log →](docs/decisions.md)** — all 45 entries, including the production incidents and what they cost to learn.
 
 ---
 

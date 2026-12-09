@@ -44,15 +44,15 @@ Machine: MacBook Air (Apple Silicon → every Compose image must have an arm64 v
 ```
 src/filingsage/
   api/          FastAPI app (main.py), read-only catalog routes, Redis rate limiter
-  worker/       Celery app (+ beat schedule), tasks, retry policy, recovery tool + reconciler, rebuild
-  connectors/   SourceConnector ABC + EdgarConnector, shared (Redis) SEC rate limiter
+  worker/       Celery app (+ beat schedule), tasks, retry policy, recovery tool + reconciler, rebuild, exhibit backfill
+  connectors/   SourceConnector ABC + EdgarConnector (filings and 8-K press releases), shared (Redis) SEC rate limiter
   parsing/      bronze HTML -> page furniture stripped -> sectioned silver Parquet (+ DQ checks, coverage audit)
   gold/         chunking, embedding, Qdrant store, retrieval, rerank, cited Q&A, question and date scoping
   financials/   XBRL companyfacts -> clean series; statements, key stats, data-quality notes, audit text, overview snapshot
   db/           SQLAlchemy models, session, transactional event emitter
 ui/             Streamlit dashboard (own image; HTTP client of the API only)
 migrations/     Alembic
-scripts/        up.sh (behind `make up`), lock.sh (`make lock`), XBRL fixture recorder, retrieval spot check, example-question check
+scripts/        up.sh (behind `make up`), lock.sh (`make lock`), XBRL fixture recorder, retrieval spot check, example-question check, latest-quarter measurement
 requirements/   api.lock + dev.lock: exact versions for the images and the test venv (ui/ has its own)
 tests/          pytest (unit; testcontainers for integration)
 docs/           filingsage-spec.md (frozen) · decisions.md (decision log) · evals/ (before/after records)
@@ -79,6 +79,9 @@ make lint                                # ruff
 make lock                                # upgrade dependencies (then make test && make up)
 docker compose exec worker python -m filingsage.cli audit-coverage   # share of each 10-K/10-Q under a section
 python scripts/check_example_questions.py   # live check of the dashboard's example questions
+docker compose exec worker python -m filingsage.cli backfill-exhibits [--tickers ...]   # Exhibit 99.1 for held earnings 8-Ks
+docker compose exec worker python -m filingsage.cli rebuild --all --with-exhibit        # then index them
+docker compose exec -T api python - < scripts/measure_latest_quarter.py   # ranks + answers for five revenue questions
 ```
 
 ## Current status (update me)
@@ -100,6 +103,7 @@ Product track — make it a finance research site people use (agreed build order
 - [x] H2 financial data quality — `audit-financials`; GOOGL/JPM/TSLA outliers verified real against the filings; AMZN trailing-twelve-month columns no longer stored as fiscal years; automatic data notes; golden tests on real AAPL/JPM/GOOGL filings; precomputed `/overview` snapshots (decisions #38, #39)
 - [x] H3 retrieval hygiene — page headers/footers/numbers stripped before sectioning; `rebuild` from bronze; recent-first retrieval for "latest" questions; before/after record in `docs/evals/` (decisions #40, #41)
 - [x] H4 coverage and reproducibility — `audit-coverage`; unsectioned filing text kept as `other` (JPM searchable); cross-references no longer start sections; empty LLM answers retried; one list of example questions; dependencies locked (decisions #42, #43)
+- [x] H5 earnings press releases — Exhibit 99.1 of item-2.02 8-Ks downloaded, indexed with table rows kept whole, cited with a link; `backfill-exhibits`; 8-K cover wording dropped from search results; before/after record in `docs/evals/` (decisions #44, #45)
 - [ ] P2 — AI brief per filing (cited key points, numbers, anything unusual) + risk summary + event headlines; PDF report download (spec "briefs")
 - [ ] P3 — accounts + personal watchlist home page (= L7 + L8 below)
 - [ ] P4 — email alerts with the brief when a watched company files, to Mailpit locally (= L11)
@@ -131,4 +135,4 @@ Phase 4 — frontend (Week 5)
 
 **Definition of done (localhost edition):** on a fresh `docker compose up`, a new user signs up at localhost, adds 3 tickers, asks a cited question, receives an email brief in Mailpit when one of their companies files — while Grafana shows it happening.
 
-**Open small items:** `RERANK_SCORE_FLOOR` uncalibrated (needs eval data, L12) · the evidence gate uses fused rank scores, so it only blocks empty retrievals (#41, L12) · JPM's MD&A and financial statements are searchable but only as unsectioned `other` text, not under their own names (#42) · 8-K exhibits (the 99.1 earnings releases) are not downloaded, and their cover pages crowd out figures in some "latest quarter" questions (Tesla revenue) · 10-K Item 1C (cybersecurity) is not indexed · Fly worker machine still exists on the paused hosted deployment.
+**Open small items:** `RERANK_SCORE_FLOOR` uncalibrated (needs eval data, L12) · the evidence gate uses fused rank scores, so it only blocks empty retrievals (#41, L12) · JPM's MD&A and financial statements are searchable but only as unsectioned `other` text, not under their own names (#42) · Tesla "latest quarter revenue" still fails: the answering passage is in the index but the reranker puts it 28th of 36, below webcast boilerplate and delivery reports, and release webcast/"additional information" passages are not covered by the cover-text rule (#45, `docs/evals/2026-12-09-press-releases.md`; L12) · slide-image releases (Tesla's updates, most of UnitedHealth's) have no table rows, so tables there can split from their column headings (#44) · only Exhibit 99.1 is downloaded; 99.2/99.3 (NVIDIA CFO commentary, JPMorgan supplement) are not (#44) · `/qa` can hang for minutes when Groq's free daily tokens (200k) run out: Gemini's call has no timeout of its own · 10-K Item 1C (cybersecurity) is not indexed · Fly worker machine still exists on the paused hosted deployment.
