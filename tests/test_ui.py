@@ -410,6 +410,8 @@ def test_the_status_step_ends_matching_each_outcome():
     assert fmt.answer_summary(ANSWERED_BODY, CITATIONS) == ("Answered from 2 sources", "complete")
     label, state = fmt.answer_summary(INSUFFICIENT_BODY, [])
     assert state == "complete" and "not enough evidence" in label
+    partial = {**ANSWERED_BODY, "answer_status": "insufficient_evidence", "insufficient_evidence": True}
+    assert fmt.answer_summary(partial, CITATIONS) == ("Partial answer from 2 sources", "complete")
     # No model reply is never marked complete.
     assert fmt.answer_summary(UNAVAILABLE_BODY, []) == ("No answer this time", "error")
 
@@ -486,6 +488,8 @@ def test_no_follow_ups_unless_the_question_was_answered():
     assert fmt.follow_up_questions("q", INSUFFICIENT_BODY, CITATIONS) == []
     assert fmt.follow_up_questions("q", UNAVAILABLE_BODY, CITATIONS) == []
     assert fmt.follow_up_questions("q", ANSWERED_BODY, []) == []   # cited passages not found
+    partial = {**ANSWERED_BODY, "answer_status": "insufficient_evidence"}
+    assert fmt.follow_up_questions("q", partial, CITATIONS) == []
 
 
 # --- sparkline and feed -------------------------------------------------------
@@ -511,14 +515,15 @@ def test_sparkline_bars_handle_empty_flat_and_non_positive_series():
     assert [b["height"] for b in fmt.sparkline_bars(odd)] == [2, 2]
 
 
-def test_sparkline_svg_is_thin_bars_with_a_text_alternative_and_no_axes():
-    svg = fmt.sparkline_svg(SERIES)
+def test_sparkline_is_thin_bars_with_a_text_alternative_and_no_axes():
+    out = fmt.sparkline_html(SERIES, height=40)
 
-    assert svg.count("<rect") == 3
-    assert svg.count('opacity="0.4"') == 1                        # the derived quarter
-    assert "Mar 2025 ($100" in svg and "Sep 2025 ($200" in svg    # first and last figures
-    assert "<line" not in svg and "<text" not in svg
-    assert fmt.sparkline_svg([]) == ""
+    assert out.count("<i ") == 3
+    assert out.count("opacity:0.4") == 1                           # the derived quarter
+    assert "height:40px" in out                                    # the tallest bar
+    assert "Mar 2025 ($100" in out and "Sep 2025 ($200" in out     # first and last figures
+    assert "<svg" not in out  # Streamlit's sanitizer would drop it
+    assert fmt.sparkline_html([]) == ""
 
 
 def test_feed_text_names_8k_events_and_other_forms_plainly():
@@ -527,3 +532,10 @@ def test_feed_text_names_8k_events_and_other_forms_plainly():
     assert fmt.feed_text({"form_type": "10-K", "events": []}) == "Annual report"
     assert fmt.feed_text({"form_type": "10-Q"}) == "Quarterly report"
     assert fmt.feed_text({"form_type": "S-1", "events": []}) == "Filing"
+
+
+def test_a_non_json_reply_becomes_a_readable_error_not_a_traceback():
+    api = _client(lambda request: httpx.Response(200, text="<html>Bad gateway page</html>"))
+
+    with pytest.raises(ApiError, match="couldn't read"):
+        api.companies()

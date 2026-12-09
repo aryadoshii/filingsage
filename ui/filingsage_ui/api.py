@@ -72,7 +72,7 @@ class FilingSageClient:
             ) from None
 
         if resp.status_code in accept:
-            return resp.json()
+            return _body(resp)
         if resp.status_code == 429:
             raise ApiError("Too many questions in a short time. Wait a minute and ask again.")
         if resp.status_code == 503:
@@ -80,7 +80,7 @@ class FilingSageClient:
             raise ApiError(f"{detail} Check `docker compose logs api` for the cause.")
         if resp.status_code >= 400:
             raise ApiError(_detail(resp) or f"The API rejected the request ({resp.status_code}).")
-        return resp.json()
+        return _body(resp)
 
     # -- reads --------------------------------------------------------------
 
@@ -171,6 +171,17 @@ class FilingSageClient:
             headers={"X-Ingest-Token": self.ingest_token},
         )
         return result["task_id"]
+
+
+def _body(resp: httpx.Response) -> Any:
+    """The JSON body; a proxy's HTML page or a cut-off reply becomes an ApiError
+    with a readable message, never a decoding traceback."""
+    try:
+        return resp.json()
+    except ValueError:
+        raise ApiError(
+            "The API sent a reply the dashboard couldn't read. Try again in a moment."
+        ) from None
 
 
 def _detail(resp: httpx.Response) -> str | None:

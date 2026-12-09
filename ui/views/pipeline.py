@@ -9,11 +9,10 @@ from filingsage_ui import format as fmt
 from filingsage_ui.api import ApiError
 from filingsage_ui.components import client, masthead, show_api_error
 
-masthead(
-    "Pipeline",
-    "How FilingSage turns filings into searchable passages: found on EDGAR, downloaded, "
-    "split into sections, then indexed. This page refreshes every five seconds.",
-    eyebrow="System status",
+masthead("Pipeline", eyebrow="Data", compact=True)
+st.caption(
+    "How filings become searchable: found on EDGAR, downloaded, split into sections, then "
+    "indexed. Refreshes every five seconds."
 )
 
 
@@ -34,12 +33,13 @@ def live() -> None:
     by_status = stats["filings_by_status"]
     in_progress = sum(by_status.get(s, 0) for s in fmt.IN_PROGRESS_STATUSES)
 
-    cols = st.columns(5)
-    cols[0].metric("Companies", stats["companies"])
-    cols[1].metric("Filings found", stats["total_filings"])
-    cols[2].metric("Searchable", by_status.get("embedded", 0))
-    cols[3].metric("Processing", in_progress)
-    cols[4].metric("Passages indexed", f"{stats['embedded_chunks']:,}")
+    with st.container(key="stats"):  # keyed so narrow screens show two per row (CSS)
+        cols = st.columns(5)
+        cols[0].metric("Companies", stats["companies"])
+        cols[1].metric("Filings found", stats["total_filings"])
+        cols[2].metric("Searchable", by_status.get("embedded", 0))
+        cols[3].metric("Processing", in_progress)
+        cols[4].metric("Passages indexed", f"{stats['embedded_chunks']:,}")
 
     quarantined = stats.get("quarantined", by_status.get("quarantined", 0))
     st.caption(
@@ -67,7 +67,7 @@ def live() -> None:
         st.dataframe(
             [
                 {
-                    "Company": row["ticker"],
+                    "Company": fmt.display_ticker(row["ticker"]),
                     "Form": row["form_type"],
                     "Filed": fmt.format_date(row["filed_at"]),
                     "Last error": row["last_error"] or "—",
@@ -86,8 +86,8 @@ def live() -> None:
             st.dataframe(
                 [
                     {
-                        "Company": c["ticker"],
-                        "Name": c["name"],
+                        "Company": fmt.display_ticker(c["ticker"]),
+                        "Name": fmt.display_name(c["name"]),
                         "Searchable": fmt.coverage_fraction(c["embedded"], c["filings"]),
                         "Filings": f"{c['embedded']} of {c['filings']}",
                         "Latest filing": c["latest_filed_at"],

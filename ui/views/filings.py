@@ -13,11 +13,10 @@ STATUS_FILTERS = {"Any status": None} | {
     label: status for status, (label, _tone) in fmt.STATUS_LABELS.items()
 }
 
-masthead(
-    "Filings",
-    "Every 10-K, 10-Q and 8-K FilingSage has found for the companies it tracks. New filings "
-    "are picked up automatically every two hours.",
-    eyebrow="Coverage",
+masthead("Filings", eyebrow="Data", compact=True)
+st.caption(
+    "Every 10-K, 10-Q and 8-K found for the companies being tracked. New filings are "
+    "picked up automatically every two hours."
 )
 
 with st.expander("Track a company", icon=":material/add:", expanded=False):
@@ -50,7 +49,8 @@ with st.expander("Track a company", icon=":material/add:", expanded=False):
                 )
 
 try:
-    companies = cached_companies()
+    with st.spinner("Loading companies…"):
+        companies = cached_companies()
 except ApiError as err:
     show_api_error(err)
     st.stop()
@@ -63,7 +63,7 @@ if not companies:
     st.stop()
 
 c1, c2, c3 = st.columns([1.4, 1.6, 1])
-tickers = {"All companies": None} | {f"{c['ticker']} ({c['name']})": c["ticker"] for c in companies}
+tickers = {"All companies": None} | {fmt.company_label(c["ticker"], c["name"]): c["ticker"] for c in companies}
 company = c1.selectbox("Company", list(tickers))
 form = c2.segmented_control("Form", FORMS, default="All forms")
 status_label = c3.selectbox("Status", list(STATUS_FILTERS))
@@ -85,7 +85,7 @@ def filings_table(ticker: str | None, form_type: str | None, status: str | None)
     table = [
         {
             "Filed": r["filed_at"],
-            "Company": r["ticker"],
+            "Company": fmt.display_ticker(r["ticker"]),
             "Form": f"{r['form_type']} {fmt.FORM_DESCRIPTIONS.get(r['form_type'], '')}".strip(),
             "Status": fmt.status_label(r["status"])[0],
             "Passages": r["chunk_count"],

@@ -495,9 +495,12 @@ def answer_summary(answer: dict, citations: list[dict]) -> tuple[str, str]:
     state = answer_state(answer)
     if state == MODEL_UNAVAILABLE:
         return "No answer this time", "error"
-    if state == INSUFFICIENT_EVIDENCE:
-        return "Searched the filings; not enough evidence to answer", "complete"
     n = len(citation_numbers(answer.get("claims") or []))
+    if state == INSUFFICIENT_EVIDENCE:
+        # The API also gives a partial answer this status: claims, but not for everything asked.
+        if n:
+            return f"Partial answer from {_plural(n, 'source')}", "complete"
+        return "Searched the filings; not enough evidence to answer", "complete"
     return f"Answered from {_plural(n, 'source')}", "complete"
 
 
@@ -590,31 +593,25 @@ def sparkline_bars(series: list[dict], *, height: int = 28) -> list[dict]:
     return bars
 
 
-def sparkline_svg(series: list[dict], *, width: int = 128, height: int = 28) -> str:
-    """The sparkline as inline SVG: thin bars, derived quarters lighter, no
-    axes. The title and aria-label carry the first and last figures so it
-    isn't a picture only."""
+def sparkline_html(series: list[dict], *, height: int = 28) -> str:
+    """The sparkline as plain HTML: thin bars, derived quarters lighter, no
+    axes. Styled <i> elements rather than SVG because Streamlit's HTML
+    sanitizer drops <svg>. The aria-label and title carry the first and last
+    figures, so it isn't a picture only."""
     bars = sparkline_bars(series, height=height)
     if not bars:
         return ""
-    step = width / len(bars)
-    bar_w = max(step * 0.5, 2)
-    rects = "".join(
-        f'<rect x="{i * step + (step - bar_w) / 2:.1f}" y="{height - b["height"]}" '
-        f'width="{bar_w:.1f}" height="{b["height"]}" rx="1.5" fill="#1478A0" '
-        f'opacity="{0.4 if b["derived"] else 1}"/>'
-        for i, b in enumerate(bars)
-    )
     first, last = series[0], series[-1]
     label = (
         f"Quarterly revenue from {period_label(first['end'], 'quarter')} "
         f"({money(first['value'])}) to {period_label(last['end'], 'quarter')} "
         f"({money(last['value'])})"
     )
-    return (
-        f'<svg class="fs-spark" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
-        f'role="img" aria-label="{html.escape(label)}"><title>{html.escape(label)}</title>{rects}</svg>'
+    cells = "".join(
+        f'<i style="height:{b["height"]}px{";opacity:0.4" if b["derived"] else ""}"></i>' for b in bars
     )
+    safe = html.escape(label)
+    return f'<div class="fs-spark" role="img" aria-label="{safe}" title="{safe}" style="height:{height}px">{cells}</div>'
 
 
 FORM_FEED_TEXT = {"10-K": "Annual report", "10-Q": "Quarterly report"}
