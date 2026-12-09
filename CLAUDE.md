@@ -55,7 +55,7 @@ migrations/     Alembic
 scripts/        up.sh (behind `make up`), lock.sh (`make lock`), XBRL fixture recorder, retrieval spot check, example-question check, latest-quarter measurement
 requirements/   api.lock + dev.lock: exact versions for the images and the test venv (ui/ has its own)
 tests/          pytest (unit; testcontainers for integration)
-docs/           filingsage-spec.md (frozen) · decisions.md (decision log) · evals/ (before/after records)
+docs/           filingsage-spec.md (frozen) · decisions.md (decision log) · evals/ (before/after records) · screenshots/ (dashboard, 1440 and 390 px)
 deploy/         Fly.io configs for the paused hosted deployment
 data/           local bronze/silver (gitignored)
 ```
@@ -105,6 +105,7 @@ Product track — make it a finance research site people use (agreed build order
 - [x] H4 coverage and reproducibility — `audit-coverage`; unsectioned filing text kept as `other` (JPM searchable); cross-references no longer start sections; empty LLM answers retried; one list of example questions; dependencies locked (decisions #42, #43)
 - [x] H5 earnings press releases — Exhibit 99.1 of item-2.02 8-Ks downloaded, indexed with table rows kept whole, cited with a link; `backfill-exhibits`; 8-K cover wording dropped from search results; before/after record in `docs/evals/` (decisions #44, #45)
 - [x] H6 model-call timeouts — every LLM call capped (`LLM_TIMEOUT_SECONDS`, default 30); `/qa` returns `answer_status` (`answered` / `insufficient_evidence` / `model_unavailable`) and the dashboard says when the answer service is busy (decision #46)
+- [x] UX1 dashboard polish — grouped navigation (Research / Data); company cards link from the header, with revenue sparklines, a latest-filings feed and a go-to-company search; a compact company switcher that remembers the last company, one Quarterly/Annual toggle, cached reads, a sticky label column; Ask runs in place with one honest status step, numbered source chips, Copy/Download (Markdown) and template follow-ups, all three `answer_status` outcomes handled; display names title-cased; no tracebacks reach the user; screenshots in `docs/screenshots/` (decision #47)
 - [ ] P2 — AI brief per filing (cited key points, numbers, anything unusual) + risk summary + event headlines; PDF report download (spec "briefs")
 - [ ] P3 — accounts + personal watchlist home page (= L7 + L8 below)
 - [ ] P4 — email alerts with the brief when a watched company files, to Mailpit locally (= L11)

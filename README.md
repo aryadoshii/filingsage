@@ -41,7 +41,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Compare companies; what changed vs. the last filing | 🗺️ Roadmap |
 | Production web frontend (Next.js) | 🗺️ Roadmap |
 
-**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 456 tests.
+**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 486 tests.
 
 ---
 
@@ -170,7 +170,9 @@ The first `make up` creates `.env` and stops so you can set `SEC_CONTACT_EMAIL` 
 
 `make down` stops everything (data is kept). `make logs`, `make ps` and `make test` do what they say.
 
-**In the dashboard:** the Companies page shows every tracked company with its headline numbers; each company's research page has key stats, revenue/income/margin charts, a full financial statement (downloadable as CSV), an 8-K events timeline, its filings, and Q&A limited to that company. Track new companies on the Filings page; watch ingestion live on the Pipeline page.
+**In the dashboard:** the Companies page shows every tracked company with its headline numbers, a revenue sparkline and a feed of the newest filings, and a search that jumps to any company; each company's research page has key stats, revenue/income/margin charts, a full financial statement (downloadable as CSV), an 8-K events timeline, its filings, and Q&A limited to that company. Ask shows what it is doing while it works, gives each answer as numbered source chips, and offers the answer as Markdown to copy or download. Track new companies on the Filings page; watch ingestion live on the Pipeline page.
+
+Screenshots at 1440 px and 390 px wide are in [`docs/screenshots/`](docs/screenshots/): [companies](docs/screenshots/companies-1440.png), [a company page](docs/screenshots/company-overview-1440.png), [financials](docs/screenshots/company-financials-1440.png), [an answer with sources](docs/screenshots/ask-answer-1440.png), [filings](docs/screenshots/filings-1440.png) and [pipeline](docs/screenshots/pipeline-1440.png).
 
 **Or from the terminal** — the CLI runs inside the API container, so nothing needs installing on the host:
 
@@ -225,7 +227,7 @@ Every non-obvious choice here is documented with its reasoning, the alternative 
 - **One SEC budget for every process, as a sliding window** — each worker process had its own 8 req/s limiter, so two together could exceed SEC's 10 req/s. The shared limiter lives in Redis; a per-second counter was rejected because it lets a full budget through on each side of a second boundary — 2 × 8 = 16 requests within a fraction of a second.
 - **A rate limiter that didn't limit anything** — forging `X-Forwarded-For` against the live deployment showed Fly *prepends* rather than replaces, making the limit bypassable by anyone setting a header. `Fly-Client-IP` proved unspoofable under the same test.
 
-📄 **[Full decision log →](docs/decisions.md)** — all 46 entries, including the production incidents and what they cost to learn.
+📄 **[Full decision log →](docs/decisions.md)** — all 47 entries, including the production incidents and what they cost to learn.
 
 ---
 
