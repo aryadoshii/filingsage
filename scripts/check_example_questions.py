@@ -30,9 +30,16 @@ def questions(company_ticker: str) -> list[tuple[str, str | None]]:
     return [*((q, None) for q in ASK_EXAMPLES), (COMPANY_EXAMPLE, company_ticker)]
 
 
+# What /qa says when retrieval found nothing OR no language model replied
+# (rate limit, outage). Search always finds candidates for these questions, so
+# here it means no reply — not that the filings lack the answer. A test keeps
+# this equal to gold/qa.py's text.
+NO_ANSWER_TEXT = "I don't have enough information in the filings I've indexed to answer this."
+
+
 def verdict(answer: dict) -> str:
     if not answer["claims"]:
-        return "insufficient"
+        return "no model reply" if answer["answer"] == NO_ANSWER_TEXT else "insufficient"
     return "partial" if answer["insufficient_evidence"] else "answered"
 
 
