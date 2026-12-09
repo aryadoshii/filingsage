@@ -50,6 +50,7 @@ class FilingOut(BaseModel):
     status: str
     chunk_count: int
     edgar_url: str
+    events: list[str]  # an 8-K's events in plain language; empty for other forms
 
 
 class StatsOut(BaseModel):

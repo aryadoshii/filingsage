@@ -62,7 +62,7 @@ def _seed(factory) -> None:
         k8 = Filing(
             cik=320193, accession_no="0000320193-26-000010", form_type="8-K",
             filed_at=date(2026, 1, 29), primary_document="aapl-8k.htm",
-            status=FilingStatus.PARSED.value,
+            status=FilingStatus.PARSED.value, items="2.02,9.01",
         )
         msft = Filing(
             cik=789019, accession_no="0000950170-26-000001", form_type="10-Q",
@@ -110,6 +110,15 @@ def test_filings_are_newest_first_with_chunk_counts_and_links():
     assert k10["chunk_count"] == 2
     assert k10["edgar_url"].endswith("/320193/000032019325000079/aapl-20250927.htm")
     assert rows[0]["chunk_count"] == 0  # a filing with no chunks yet reports 0, not missing
+
+
+def test_filings_describe_an_8k_in_plain_language_and_leave_other_forms_empty():
+    by_form = {r["form_type"]: r for r in client.get("/filings").json()}
+
+    # The Companies page's "Latest filings" feed shows this instead of item codes.
+    assert by_form["8-K"]["events"] == ["Released earnings results"]  # 9.01 (exhibits) dropped
+    assert by_form["10-K"]["events"] == []
+    assert by_form["10-Q"]["events"] == []
 
 
 def test_filings_filters_combine_and_ticker_is_case_insensitive():

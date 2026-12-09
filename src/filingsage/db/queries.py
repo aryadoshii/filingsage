@@ -97,6 +97,8 @@ class FilingRow:
     status: str
     chunk_count: int
     edgar_url: str
+    # An 8-K's events in plain language; empty for every other form.
+    events: list[str]
 
 
 def list_filings(
@@ -126,6 +128,7 @@ def list_filings(
             Filing.status,
             Filing.cik,
             Filing.primary_document,
+            Filing.items,
             func.coalesce(chunk_counts.c.n, 0).label("chunk_count"),
         )
         .join(Company, Company.cik == Filing.cik)
@@ -151,6 +154,7 @@ def list_filings(
             status=row.status,
             chunk_count=row.chunk_count,
             edgar_url=edgar_document_url(row.cik, row.accession_no, row.primary_document),
+            events=_event_labels(row.items)[0] if row.form_type in EIGHT_K_FORMS else [],
         )
         for row in session.execute(query).all()
     ]
@@ -398,26 +402,35 @@ class EventRowOut:
     edgar_url: str
 
 
+EIGHT_K_FORMS = ("8-K", "8-K/A")
+
+
+def _event_labels(items: str | None) -> tuple[list[str], list[str], bool]:
+    """(plain-language events, item codes, notable) for an 8-K's declared items."""
+    codes = edgar_items.parse_items(items)
+    infos = edgar_items.describe(codes) if codes else []
+    return [i.label for i in infos] or ["Current report"], codes, any(i.notable for i in infos)
+
+
 def company_events(session: Session, cik: int, *, limit: int = 30) -> list[EventRowOut]:
     """The company's 8-Ks, newest first, as plain-language events."""
     rows = session.scalars(
         select(Filing)
-        .where(Filing.cik == cik, Filing.form_type.in_(("8-K", "8-K/A")))
+        .where(Filing.cik == cik, Filing.form_type.in_(EIGHT_K_FORMS))
         .order_by(Filing.filed_at.desc(), Filing.id.desc())
         .limit(limit)
     ).all()
     out = []
     for f in rows:
-        codes = edgar_items.parse_items(f.items)
-        infos = edgar_items.describe(codes) if codes else []
+        events, codes, notable = _event_labels(f.items)
         out.append(
             EventRowOut(
                 filed_at=f.filed_at,
                 accession_no=f.accession_no,
                 form_type=f.form_type,
                 item_codes=codes,
-                events=[i.label for i in infos] or ["Current report"],
-                notable=any(i.notable for i in infos),
+                events=events,
+                notable=notable,
                 status=f.status,
                 edgar_url=edgar_document_url(f.cik, f.accession_no, f.primary_document),
             )
