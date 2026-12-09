@@ -7,7 +7,7 @@ import streamlit as st
 from filingsage_ui import format as fmt
 from filingsage_ui.api import ApiError
 from filingsage_ui.components import (
-    ask_and_store,
+    ask_live,
     cached_companies,
     masthead,
     render_conversation,
@@ -37,12 +37,25 @@ masthead(
 )
 
 try:
-    companies = cached_companies()
+    with st.spinner("Loading companies…"):
+        companies = cached_companies()
 except ApiError as err:
     show_api_error(err)
     st.stop()
 
 searchable = [c for c in companies if c["embedded"] > 0]
+
+# The question is read before the page is drawn, so a new one is asked in place,
+# below the earlier turns. The chat box must stay outside the columns to remain
+# pinned to the bottom of the page.
+typed = st.chat_input(
+    "Ask about risks, results, guidance, legal matters…", max_chars=500,
+    disabled=not searchable,
+)
+question = (
+    typed or st.session_state.pop(f"{STATE}_pending", None)
+    or st.session_state.pop("pending_question", None) or ""
+).strip()
 main, side = st.columns([2.4, 1], gap="large")
 
 with side:
@@ -50,7 +63,7 @@ with side:
     if searchable:
         for c in searchable:
             st.markdown(
-                f"**{c['ticker']}** {c['name']}  \n"
+                f"**{fmt.display_ticker(c['ticker'])}** {fmt.display_name(c['name'])}  \n"
                 f":gray[{c['embedded']} of {c['filings']} filings, latest "
                 f"{fmt.format_date(c['latest_filed_at'])}]"
             )
@@ -68,7 +81,7 @@ with main:
         st.stop()
 
     labels = {"Any company (detect from question)": None} | {
-        f"{c['ticker']} ({c['name']})": c["ticker"] for c in searchable
+        fmt.company_label(c["ticker"], c["name"]): c["ticker"] for c in searchable
     }
     c1, c2, c3 = st.columns([1.7, 1.4, 1])
     company = c1.selectbox("Company", list(labels))
@@ -80,22 +93,17 @@ with main:
         "since": since.isoformat() if since else None,
     }
 
-    if not st.session_state[STATE]:
+    if not st.session_state[STATE] and not question:
         st.pills(
             "Try asking", ASK_EXAMPLES, selection_mode="single", key="example",
             on_change=_queue_example,
         )
 
-    render_conversation(STATE)
+    render_conversation(STATE, follow_ups=not question)
+    if question:
+        ask_live(question, scope, STATE)
 
     if st.session_state[STATE] and st.button("Clear conversation", type="tertiary"):
         st.session_state[STATE] = []
         st.session_state[f"{STATE}_error"] = None
         st.rerun()
-
-typed = st.chat_input("Ask about risks, results, guidance, legal matters…", max_chars=500)
-question = (typed or st.session_state.pop("pending_question", None) or "").strip()
-if question:
-    with main, st.spinner("Reading the filings…"):
-        ask_and_store(question, scope, STATE)
-    st.rerun()
