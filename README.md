@@ -41,7 +41,7 @@ Point it at a list of tickers. It discovers every new 10-K, 10-Q, and 8-K from S
 | Compare companies; what changed vs. the last filing | 🗺️ Roadmap |
 | Production web frontend (Next.js) | 🗺️ Roadmap |
 
-**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 486 tests.
+**Scale so far:** ~1,000 filings discovered across a 10-ticker watchlist · 519 tests.
 
 ---
 
@@ -227,7 +227,7 @@ Every non-obvious choice here is documented with its reasoning, the alternative 
 - **One SEC budget for every process, as a sliding window** — each worker process had its own 8 req/s limiter, so two together could exceed SEC's 10 req/s. The shared limiter lives in Redis; a per-second counter was rejected because it lets a full budget through on each side of a second boundary — 2 × 8 = 16 requests within a fraction of a second.
 - **A rate limiter that didn't limit anything** — forging `X-Forwarded-For` against the live deployment showed Fly *prepends* rather than replaces, making the limit bypassable by anyone setting a header. `Fly-Client-IP` proved unspoofable under the same test.
 
-📄 **[Full decision log →](docs/decisions.md)** — all 47 entries, including the production incidents and what they cost to learn.
+📄 **[Full decision log →](docs/decisions.md)** — all 48 entries, including the production incidents and what they cost to learn.
 
 ---
 
