@@ -33,6 +33,7 @@ from filingsage.db.models import Company, Filing
 from filingsage.db.session import session_scope
 from filingsage.gold.rerank import rerank
 from filingsage.gold.retrieval import SearchResult, search
+from filingsage.gold.sanitize import strip_chunk_refs
 
 logger = logging.getLogger(__name__)
 
@@ -194,9 +195,11 @@ def _build_prompt(query: str, results: list[SearchResult]) -> str:
     return (
         "You are a research analyst answering a question using ONLY the SEC "
         "filing excerpts below. Every claim in your answer must cite the "
-        "chunk_id(s) of the excerpt(s) it is based on. If the excerpts don't "
-        "contain enough information to answer, say so honestly rather than "
-        "guessing.\n\n"
+        "chunk_id(s) of the excerpt(s) it is based on. Put chunk ids ONLY in "
+        "each claim's chunk_ids list: never write a chunk id, or the words "
+        "chunk or chunk_id, in the answer text or in a claim's text. If the "
+        "excerpts don't contain enough information to answer, say so honestly "
+        "rather than guessing.\n\n"
         f"Question: {query}\n\n"
         f"Filing excerpts:\n{context}\n\n"
         "Respond with ONLY a JSON object matching this shape, no other text:\n"
@@ -376,10 +379,11 @@ def answer_question(
     for claim in raw_answer.claims:
         kept_ids = [cid for cid in claim.chunk_ids if cid in valid_chunk_ids]
         if kept_ids:
-            filtered_claims.append(Claim(text=claim.text, chunk_ids=kept_ids))
+            # Ids belong in chunk_ids, not in the prose; only the text is cleaned.
+            filtered_claims.append(Claim(text=strip_chunk_refs(claim.text), chunk_ids=kept_ids))
 
     return Answer(
-        answer=raw_answer.answer,
+        answer=strip_chunk_refs(raw_answer.answer),
         claims=filtered_claims,
         confidence=raw_answer.confidence,
         insufficient_evidence=raw_answer.insufficient_evidence,
