@@ -88,3 +88,40 @@ def test_checker_waits_out_the_rate_limit_instead_of_reporting_a_failure(monkeyp
 
     assert checker.ask("http://api", "Q?", None, sleep=waits.append) == {"a": 1}
     assert waits == [checker.RATE_LIMIT_WAIT_SECONDS]
+
+
+def test_checker_generates_follow_ups_with_the_dashboards_own_template_code():
+    checker = _checker()
+    citation = {
+        "chunk_id": 1, "ticker": "AAPL", "company": "Apple Inc.", "form_type": "10-K",
+        "filed_at": "2025-10-31", "section": "risk_factors", "accession_no": "a",
+        "edgar_url": "u", "text": "t",
+    }
+    answer = {"answer": "x", "answer_status": "answered", "claims": [{"text": "c", "chunk_ids": [1]}]}
+
+    asked = checker.follow_ups_for("What are the risks?", answer, [citation])
+
+    assert len(asked) == 3
+    assert all("Apple Inc." in q for q in asked)
+    # nothing is offered after an answer that wasn't a full one, so nothing is checked
+    partial = {**answer, "answer_status": "insufficient_evidence"}
+    assert checker.follow_ups_for("q", partial, [citation]) == []
+
+
+def test_checker_main_asks_each_follow_up_and_reports_it(monkeypatch, capsys):
+    checker = _checker()
+    asked: list[tuple[str, str | None]] = []
+    answered = {"answer_status": "answered", "insufficient_evidence": False,
+                "claims": [{"text": "c", "chunk_ids": [1]}]}
+    monkeypatch.setattr(checker, "ask", lambda api, q, t, **k: asked.append((q, t)) or answered)
+    monkeypatch.setattr(checker, "fetch_citations", lambda api, a: [])
+    monkeypatch.setattr(checker, "follow_ups_for", lambda q, a, c: ["Follow one?", "Follow two?"])
+
+    code = checker.main(["--ticker", "MSFT"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.count("follow-up: Follow one?") == len(examples.ASK_EXAMPLES) + 1
+    assert ("Follow two?", "MSFT") in asked  # a follow-up keeps the scope of its question
+    assert checker.main(["--no-follow-ups"]) == 0
+    assert out.count("follow-up:") == 2 * (len(examples.ASK_EXAMPLES) + 1)
